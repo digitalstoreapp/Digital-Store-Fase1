@@ -7,6 +7,8 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
+<link rel="preconnect" href="https://res.cloudinary.com" crossorigin>
+<link rel="dns-prefetch" href="https://res.cloudinary.com">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/favicon-32.png" type="image/png" sizes="32x32">
 <link rel="icon" href="icons/favicon-16.png" type="image/png" sizes="16x16">
@@ -2502,10 +2504,33 @@ window.addEventListener('unhandledrejection', (e)=>{
    "error" de un <img> no burbujea — así no hace falta poner onerror="" repetido en
    cada etiqueta <img> nueva que se agregue a futuro. Se excluye el logo de la
    pantalla de login, que ya tiene su propio fallback a icons/icon-192.png. */
+/* Velocidad de fotos: Cloudinary entrega una versión liviana (f_auto = WebP/AVIF según el
+   teléfono, q_auto = calidad automática, w_N = ancho máximo). Solo se cambia la URL al
+   MOSTRAR la foto; en la base de datos queda la URL original, y la descarga sigue
+   bajando la imagen original. Si la URL no es de Cloudinary, se deja igual. */
+function imgOpt(url, w){
+  try{
+    if(!url || typeof url !== 'string') return url;
+    const marca = '/image/upload/';
+    const i = url.indexOf(marca);
+    if(i < 0 || url.indexOf('res.cloudinary.com') < 0) return url;
+    const resto = url.slice(i + marca.length);
+    if(/^[a-z]{1,3}_[^/]*\//.test(resto)) return url; // ya trae transformación
+    return url.slice(0, i + marca.length) + 'f_auto,q_auto,c_limit,w_' + w + '/' + resto;
+  }catch(_){ return url; }
+}
+
 document.addEventListener('error', (e)=>{
   const el = e.target;
   if(!el || el.tagName !== 'IMG') return;
   if(el.closest('.login-logo, .mark')) return; // tienen su propio onerror, no interferir
+  // Si la versión liviana falla (p. ej. Cloudinary con transformaciones restringidas),
+  // se reintenta una vez con la foto original antes de mostrar el cuadro de reemplazo.
+  if(!el.dataset._origTried && /\/image\/upload\/f_auto,q_auto,c_limit,w_\d+\//.test(el.src)){
+    el.dataset._origTried = '1';
+    el.src = el.src.replace(/\/f_auto,q_auto,c_limit,w_\d+\//, '/');
+    return;
+  }
   if(el.dataset._brokenHandled) return; // evita bucles si el propio placeholder fallara
   el.dataset._brokenHandled = '1';
   el.src = 'data:image/svg+xml;utf8,' + encodeURIComponent(
@@ -2743,69 +2768,80 @@ const TARIFAS_1 = {
 
 /* ============ TARIFAS 2ndo LOCAL (motos / triciclos) ============ */
 const TARIFAS_2 = {
-  "CENTRO HABANA": [{z:"Cayo Hueso, Colón, Los Sitios, Pueblo Nuevo",m:1500,t:2500}],
-  "HABANA VIEJA": [{z:"Casco Histórico, Belén, San Isidro, Jesús María",m:2000,t:3000}],
-  "PLAZA DE LA REVOLUCIÓN": [{z:"Vedado, Nuevo Vedado, Puentes Grandes, Príncipe",m:1000,t:2000}],
+  "CENTRO HABANA": [
+    {z:"Cayo Hueso, Colón, Los Sitios, Pueblo Nuevo",m:1500,t:2500}
+  ],
+  "HABANA VIEJA": [
+    {z:"Casco Histórico, Belén, San Isidro, Jesús María",m:2000,t:3000}
+  ],
+  "PLAZA DE LA REVOLUCIÓN": [
+    {z:"Vedado, Nuevo Vedado, Puentes Grandes, Príncipe",m:1500,t:2500}
+  ],
   "CERRO": [
     {z:"Latinoamericano, El Canal",m:1000,t:2000},
-    {z:"Casino Deportivo, Palatino",m:1200,t:2500}
+    {z:"Casino Deportivo, Palatino",m:1500,t:3000}
   ],
   "DIEZ DE OCTUBRE": [
     {z:"Monaco, Santos Suárez",m:2000,t:3000},
     {z:"Luyanó, Lawton",m:3000,t:4000},
-    {z:"La Víbora, El Sevillano",m:3500,t:5000}
+    {z:"La Víbora, El Sevillano",m:4000,t:5000}
   ],
   "PLAYA": [
     {z:"Kohly",m:1500,t:3000},
-    {z:"Miramar, Buenavista",m:2500,t:3500},
-    {z:"Siboney, Jaimanitas",m:3500,t:5000},
-    {z:"Santa Fe",m:5000,t:7000}
+    {z:"Miramar, Buenavista",m:3000,t:4000},
+    {z:"Siboney",m:4000,t:6000},
+    {z:"Jaimanitas",m:5000,t:7000},
+    {z:"Santa Fe",m:6000,t:8000},
+    {z:"Playa Baracoa",m:7000,t:10000}
   ],
   "MARIANAO": [
-    {z:"Los Pocitos, Zamora, Coco Solo",m:3000,t:5000},
-    {z:"Plaza de Marianao - Alturas de Belén",m:3500,t:6000}
+    {z:"Los Pocitos, Zamora, Coco Solo",m:3500,t:5000},
+    {z:"Plaza de Marianao",m:4000,t:6000},
+    {z:"Alturas de Belén",m:5000,t:6000}
   ],
   "LA LISA": [
     {z:"Puente de la Lisa, Arroyo Arenas",m:5000,t:6000},
-    {z:"San Agustín, El Cano",m:5500,t:7000},
-    {z:"Alturas de la Lisa",m:6000,t:7000},
-    {z:"Punta Brava, Cangrejeras",m:8000,t:11000}
+    {z:"San Agustín, El Cano, Alturas de la Lisa",m:6000,t:7000},
+    {z:"Cangrejeras",m:7000,t:11000},
+    {z:"Punta Brava",m:8000,t:12000}
   ],
   "REGLA": [
     {z:"Casco Histórico de Regla",m:4000,t:6000},
-    {z:"Casablanca",m:4500,t:7000}
+    {z:"Casablanca",m:5000,t:7000}
   ],
   "GUANABACOA": [
-    {z:"Casco Histórico",m:3500,t:6000},
-    {z:"Mikito",m:4000,t:7000},
-    {z:"Barreras, Peñalver",m:4500,t:8000},
-    {z:"Minas",m:6000,t:10000}
+    {z:"Casco Histórico",m:4500,t:6500},
+    {z:"Mikito, Chivas",m:5000,t:7000},
+    {z:"Villa Maria",m:6000,t:8000},
+    {z:"Barreras",m:7000,t:10000},
+    {z:"Peñalver",m:7500,t:11000},
+    {z:"Minas, Arango, Campo Florido",m:8000,t:12000}
   ],
   "SAN MIGUEL DEL PADRÓN": [
-    {z:"Virgen del Camino",m:3000,t:4000},
-    {z:"Diezmero",m:3500,t:5000},
-    {z:"San Francisco de Paula",m:4500,t:6000}
+    {z:"Virgen del Camino",m:4000,t:5000},
+    {z:"Diezmero",m:5000,t:6000},
+    {z:"San Francisco de Paula",m:6000,t:7000}
   ],
   "ARROYO NARANJO": [
     {z:"Los Pinos, Poey",m:4500,t:6000},
     {z:"La Güinera, Vieja Linda",m:5000,t:7000},
-    {z:"Managua",m:6000,t:10000}
+    {z:"Managua",m:7000,t:11000},
+    {z:"Mantilla, Párraga",m:5000,t:6000}
   ],
   "COTORRO": [
-    {z:"Mantilla, Párraga",m:4000,t:6000},
-    {z:"Santa María del Rosario - Alberro",m:4500,t:7000},
-    {z:"Centro del Cotorro",m:5000,t:8000},
-    {z:"Cuatro Caminos",m:6000,t:10000}
+    {z:"Santa María del Rosario - Alberro",m:5000,t:7000},
+    {z:"Centro del Cotorro",m:6000,t:8000},
+    {z:"Cuatro Caminos",m:7000,t:10000}
   ],
   "BOYEROS": [
     {z:"Alta Habana",m:3000,t:4000},
-    {z:"Calabazar, Fontanar",m:4000,t:6000},
-    {z:"Zona Aeropuerto",m:4500,t:7000},
-    {z:"Santiago de las Vegas, Wajay",m:5000,t:8000}
+    {z:"Calabazar, Fontanar",m:5000,t:6000},
+    {z:"Zona Aeropuerto",m:6000,t:7000},
+    {z:"Santiago de las Vegas, Wajay",m:7000,t:10000}
   ],
   "HABANA DEL ESTE": [
-    {z:"Bahía",m:4000,t:6000},
-    {z:"Alamar, Camilo Cienfuegos, Guiteras, Cojímar",m:5000,t:8000}
+    {z:"Bahía",m:5000,t:7000},
+    {z:"Alamar, Camilo Cienfuegos, Guiteras, Cojímar",m:6000,t:8000}
   ],
   "HABANA DEL ESTE (PLAYAS)": [
     {z:"Guanabo, Santa María",m:7000,t:12000}
@@ -4743,7 +4779,7 @@ function updateCarnetRequiredUI(){
 /* ============ LIGHTBOX de foto (punto #17) ============ */
 function openImageLightbox(url, removable){
   if(!url) return;
-  const img = $('lightboxImg'); if(img) img.src = url;
+  const img = $('lightboxImg'); if(img) img.src = imgOpt(url,1600);
   const btn = $('lightboxRemoveBtn');
   if(btn) btn.classList.toggle('hidden', !removable);
   $('imageLightbox')?.classList.remove('hidden');
@@ -4771,7 +4807,7 @@ async function handleCarnetUpload(ev){
       const circ = 2*Math.PI*24;
       const el = $('carnetProg'); if(el) el.style.strokeDashoffset = circ - (pct/100)*circ;
       const p = $('carnetPct'); if(p) p.textContent = Math.round(pct)+'%';
-    }, (xhr)=>{ state._carnetXhr = xhr; });
+    }, (xhr)=>{ state._carnetXhr = xhr; }, 1600);
     state._carnetXhr = null;
     state.carnetUrl = url;
     hint.innerHTML = `<div class="photo-preview"><img src="${url}" onclick="openImageLightbox('${url}', true)"><button type="button" class="photo-remove" onclick="removeCarnet()">✕</button></div>`;
@@ -4795,25 +4831,61 @@ function cancelCarnetUpload(){
   }
 }
 
-function uploadToCloudinary(file, onProgress, onXhrReady){
+/* Reduce la foto en el teléfono ANTES de subirla (máx. maxDim px, JPEG ~82%). Una foto de
+   celular de 3-5 MB baja a ~200-500 KB: sube mucho más rápido con mala señal y luego carga
+   más rápido para todos. Si algo falla o el resultado no es menor, se sube la original. */
+async function compressImage(file, maxDim, quality){
+  try{
+    if(!file || !/^image\/(jpeg|png|webp|heic|heif)$/i.test(file.type||'')) return file;
+    let bmp;
+    try{ bmp = await createImageBitmap(file, { imageOrientation:'from-image' }); }
+    catch(_){
+      bmp = await new Promise((res, rej)=>{
+        const im = new Image(); const u = URL.createObjectURL(file);
+        im.onload = ()=>{ URL.revokeObjectURL(u); res(im); };
+        im.onerror = ()=>{ URL.revokeObjectURL(u); rej(new Error('decode')); };
+        im.src = u;
+      });
+    }
+    const w0 = bmp.width, h0 = bmp.height;
+    const k = Math.min(1, maxDim / Math.max(w0, h0));
+    const w = Math.max(1, Math.round(w0 * k)), h = Math.max(1, Math.round(h0 * k));
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    const cx = cv.getContext('2d');
+    cx.fillStyle = '#fff'; cx.fillRect(0, 0, w, h); // PNG con fondo transparente -> fondo blanco
+    cx.drawImage(bmp, 0, 0, w, h);
+    if(bmp.close) try{ bmp.close(); }catch(_){}
+    const blob = await new Promise(r=>cv.toBlob(r, 'image/jpeg', quality));
+    if(!blob || blob.size >= file.size) return file;
+    return new File([blob], (file.name||'foto').replace(/\.[^.]+$/, '') + '.jpg', { type:'image/jpeg' });
+  }catch(_){ return file; }
+}
+
+function uploadToCloudinary(file, onProgress, onXhrReady, maxDim){
   return new Promise((resolve, reject)=>{
     const xhr = new XMLHttpRequest();
+    let cancelado = false;
+    const abortOrig = xhr.abort.bind(xhr);
+    xhr.abort = ()=>{ cancelado = true; try{ abortOrig(); }catch(_){} reject(new Error('aborted')); };
     if(onXhrReady) onXhrReady(xhr);
-    const fd = new FormData();
-    fd.append('file', file);
-    fd.append('upload_preset', CLOUDINARY_UPLOAD_PRESET);
-    xhr.open('POST', `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/image/upload`);
-    xhr.upload.onprogress = (e)=>{ if(e.lengthComputable && onProgress) onProgress((e.loaded/e.total)*100); };
-    xhr.onload = ()=>{
-      try{
-        const data = JSON.parse(xhr.responseText);
-        if(data.secure_url) resolve(data.secure_url);
-        else reject(new Error('sin url'));
-      }catch(err){ reject(err); }
-    };
-    xhr.onerror = ()=>reject(new Error('network'));
-    xhr.onabort = ()=>reject(new Error('aborted'));
-    xhr.send(fd);
+    compressImage(file, maxDim || 1280, 0.82).then(f=>{
+      if(cancelado) return;
+      const fd = new FormData();
+      fd.append('file', f);
+      fd.append('upload_preset', CLOUDINARY_UPLOAD_PRESET);
+      xhr.open('POST', `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/image/upload`);
+      xhr.upload.onprogress = (e)=>{ if(e.lengthComputable && onProgress) onProgress((e.loaded/e.total)*100); };
+      xhr.onload = ()=>{
+        try{
+          const data = JSON.parse(xhr.responseText);
+          if(data.secure_url) resolve(data.secure_url);
+          else reject(new Error('sin url'));
+        }catch(err){ reject(err); }
+      };
+      xhr.onerror = ()=>reject(new Error('network'));
+      xhr.onabort = ()=>reject(new Error('aborted'));
+      xhr.send(fd);
+    }).catch(reject);
   });
 }
 
@@ -5546,7 +5618,7 @@ function renderCatalogPicker(){
     html += `<div class="subcat-label">${escapeHtml(cat)}</div>`;
     html += prods.map(p=>`
       <div class="prod-card" onclick="pickCatalogProduct('${p.id}')" style="cursor:pointer;">
-        ${p.imagenUrl ? `<img class="prod-thumb" src="${p.imagenUrl}" loading="lazy">` : `<div class="prod-thumb empty">${ICONS.box}</div>`}
+        ${p.imagenUrl ? `<img class="prod-thumb" src="${imgOpt(p.imagenUrl,300)}" loading="lazy" decoding="async">` : `<div class="prod-thumb empty">${ICONS.box}</div>`}
         <div class="prod-info">
           <b>${escapeHtml(p.nombre)}</b>
           <div class="cat">${escapeHtml(p.subcategoria||p.categoria||'')} · ${p.local==='2'?'2ndo':'1er'} Local</div>
@@ -5624,7 +5696,7 @@ function renderNewCarousel(){
     <div class="new-carousel-scroll ${state.carouselCollapsed?'hidden':''}" id="newCarouselScroll">
       <div class="new-carousel" id="newCarouselTrack">${items.map(p=>`
         <div class="new-item" onclick="openProductDetail('${p.id}')">
-          ${p.imagenUrl?`<img src="${p.imagenUrl}" draggable="false" loading="lazy">`:`<div style="width:90px;height:90px;background:var(--surface-2);border-radius:10px;margin:0 auto 4px;"></div>`}
+          ${p.imagenUrl?`<img src="${imgOpt(p.imagenUrl,240)}" draggable="false" loading="lazy" decoding="async">`:`<div style="width:90px;height:90px;background:var(--surface-2);border-radius:10px;margin:0 auto 4px;"></div>`}
           <div class="ni-name">${escapeHtml(p.nombre)}</div>
           <div class="ni-price">$${money(p.precioBase)}</div>
         </div>`).join('')}</div>
@@ -5749,6 +5821,7 @@ function renderGestorCatalogo(){
     items = sortCatalogItems(items);
     state.catalogListIds = items.map(p=>p.id);
     box.innerHTML = renderProdList(items);
+    armProdMore();
     return;
   }
 
@@ -5784,6 +5857,7 @@ function renderGestorCatalogo(){
   items = sortCatalogItems(items);
   state.catalogListIds = items.map(p=>p.id);
   box.innerHTML = renderProdList(items);
+  armProdMore();
 }
 
 /* ============ ORDEN/FILTRO DE CATÁLOGO (punto #18) ============ */
@@ -5831,6 +5905,7 @@ function discountPct(p){
   if(!antes || antes<=ahora) return null;
   return Math.round((1 - ahora/antes) * 100);
 }
+const PROD_PAGE = 24;
 function renderProdList(items){
   if(!items.length){
     if(!state.productos.length && !state.productosLoaded) return '<div class="hint">⏳ Cargando productos…</div>';
@@ -5844,7 +5919,7 @@ function renderProdList(items){
     const pct = discountPct(p);
     return `<div class="prod-card" style="cursor:pointer;" onclick="openProductDetail('${p.id}')">
       <div class="prod-thumb-box">
-        ${imgs[0] ? `<img class="prod-thumb" src="${imgs[0]}" loading="lazy">` : `<div class="prod-thumb empty">${ICONS.box}</div>`}
+        ${imgs[0] ? `<img class="prod-thumb" src="${imgOpt(imgs[0],400)}" loading="lazy" decoding="async">` : `<div class="prod-thumb empty">${ICONS.box}</div>`}
         ${qualityBadgeHtml(p.calidad)}
         ${(esGrid && pct) ? `<span class="discount-badge">-${pct}%</span>` : ''}
       </div>
@@ -5859,10 +5934,37 @@ function renderProdList(items){
       </div>
     </div>`;
   };
+  // Por tandas: solo se pintan PROD_PAGE productos y el resto se agrega al bajar. La
+  // cantidad vuelve a PROD_PAGE cuando cambia la lista (otra categoría, búsqueda, orden o vista).
+  const sig = items.length+'|'+(items[0]&&items[0].id)+'|'+(items[items.length-1]&&items[items.length-1].id)+'|'+state.catalogView+'|'+state.catalogSort;
+  if(state._prodSig !== sig){ state._prodSig = sig; state._prodShown = PROD_PAGE; }
+  state._prodItems = items; state._prodCard = card;
+  const shown = Math.min(state._prodShown || PROD_PAGE, items.length);
+  const body = items.slice(0, shown).map(card).join('');
+  const resto = items.length - shown;
+  const more = resto > 0 ? `<div id="prodMoreWrap" style="text-align:center;margin:14px 0;"><button type="button" id="prodMoreBtn" class="dl-btn" onclick="showMoreProds()">Cargar más (${resto})</button></div>` : '';
   if(state.catalogView==='grid'){
-    return `<div class="prod-grid">${items.map(card).join('')}</div>`;
+    return `<div class="prod-grid" id="prodMainWrap">${body}</div>${more}`;
   }
-  return items.map(card).join('');
+  return `<div id="prodMainWrap">${body}</div>${more}`;
+}
+let _prodIO = null;
+function armProdMore(){
+  if(_prodIO){ _prodIO.disconnect(); _prodIO = null; }
+  const b = $('prodMoreBtn');
+  if(!b || !('IntersectionObserver' in window)) return;
+  _prodIO = new IntersectionObserver((es)=>{ if(es.some(e=>e.isIntersecting)) showMoreProds(); }, { rootMargin:'500px' });
+  _prodIO.observe(b);
+}
+function showMoreProds(){
+  const items = state._prodItems || [], card = state._prodCard, wrap = $('prodMainWrap');
+  if(!wrap || !card) return;
+  const desde = Math.min(state._prodShown || PROD_PAGE, items.length);
+  state._prodShown = desde + PROD_PAGE;
+  wrap.insertAdjacentHTML('beforeend', items.slice(desde, state._prodShown).map(card).join(''));
+  const resto = items.length - Math.min(state._prodShown, items.length);
+  if(resto <= 0){ if(_prodIO){ _prodIO.disconnect(); _prodIO = null; } $('prodMoreWrap')?.remove(); }
+  else { const b = $('prodMoreBtn'); if(b) b.textContent = 'Cargar más ('+resto+')'; armProdMore(); }
 }
 
 /* Punto #4: zoom con gesto de pellizco (pinch) en la foto del detalle del producto,
@@ -5901,7 +6003,7 @@ function renderZoomImage(){
   if(!el) return;
   _izoomScale=1; _izoomTx=0; _izoomTy=0;
   el.style.transform = 'translate(0px,0px) scale(1)';
-  el.src = _izoomImgs[_izoomIdx];
+  el.src = imgOpt(_izoomImgs[_izoomIdx],1600);
   const prevBtn = $('izoomPrev'), nextBtn = $('izoomNext');
   const show = _izoomImgs.length > 1;
   if(prevBtn) prevBtn.classList.toggle('hidden', !show);
@@ -5993,7 +6095,7 @@ function openProductDetail(id){
     photos.innerHTML = `
       ${qualityBadgeHtml(p.calidad)}
       ${discountPct(p) ? `<span class="discount-badge" style="font-size:11px;padding:4px 9px;">-${discountPct(p)}%</span>` : ''}
-      <img src="${imgs[state.detailPhotoIdx]}" id="detailMainImg">
+      <img src="${imgOpt(imgs[state.detailPhotoIdx],900)}" id="detailMainImg">
       ${imgs.length>1?`<button class="detail-nav prev" onclick="event.stopPropagation();shiftDetailPhoto(-1)">‹</button>
       <button class="detail-nav next" onclick="event.stopPropagation();shiftDetailPhoto(1)">›</button>`:''}
       <div style="margin-top:6px;"><button class="dl-btn" onclick="downloadDetailImg()">⬇ Descargar imagen</button></div>`;
@@ -6096,7 +6198,7 @@ function renderDetailRelated(p){
       <div class="new-carousel-scroll" id="detailRelatedScroll">
         <div class="new-carousel" id="detailRelatedTrack">${loopItems.map(rp=>`
           <div class="new-item" onclick="event.stopPropagation();openProductDetail('${rp.id}')">
-            ${rp.imagenUrl?`<img src="${rp.imagenUrl}" draggable="false" loading="lazy">`:`<div style="width:90px;height:90px;background:var(--surface-2);border-radius:10px;margin:0 auto 4px;"></div>`}
+            ${rp.imagenUrl?`<img src="${imgOpt(rp.imagenUrl,240)}" draggable="false" loading="lazy" decoding="async">`:`<div style="width:90px;height:90px;background:var(--surface-2);border-radius:10px;margin:0 auto 4px;"></div>`}
             <div class="ni-name">${escapeHtml(rp.nombre)}</div>
             <div class="ni-price">$${money(rp.precioBase)}</div>
           </div>`).join('')}</div>
@@ -6309,7 +6411,7 @@ function goHistNovedades(){ openNovedades(); }
 function renderPerfil(){
   const foto = state.user.fotoUrl || state.perfilPhotoUrl;
   if(foto){
-    $('perfilAvatarBox').innerHTML = `<img src="${foto}" alt="">`;
+    $('perfilAvatarBox').innerHTML = `<img src="${imgOpt(foto,200)}" alt="">`;
   } else {
     $('perfilAvatarBox').innerHTML = `<div class="avatar-letter" id="perfilAvatar">${(state.user.nombre||'?').charAt(0).toUpperCase()}</div>`;
   }
@@ -6385,7 +6487,7 @@ function adminProdCard(p){
   return `
     <div class="prod-card">
       <div class="prod-thumb-box">
-        ${p.imagenUrl ? `<img class="prod-thumb" src="${p.imagenUrl}" loading="lazy">` : `<div class="prod-thumb empty">${ICONS.box}</div>`}
+        ${p.imagenUrl ? `<img class="prod-thumb" src="${imgOpt(p.imagenUrl,300)}" loading="lazy" decoding="async">` : `<div class="prod-thumb empty">${ICONS.box}</div>`}
         ${qualityBadgeHtml(p.calidad)}
       </div>
       <div class="prod-info">
@@ -6629,7 +6731,7 @@ function renderMultiPhotos(){
   const uploading = state.uploadingPhotos || [];
   box.innerHTML = urls.map((u,i)=>`
     <div class="mp-item">
-      <img src="${u}" loading="lazy">
+      <img src="${imgOpt(u,300)}" loading="lazy" decoding="async">
       <button type="button" class="mp-x" onclick="removeProductPhoto(${i})">✕</button>
     </div>`).join('')
     + uploading.map(j=>`
@@ -6934,7 +7036,7 @@ function renderAdminPedidos(){
     const hayNuevo = state.pedidos.some(o=>o.gestorId===g.id && !state.pedidosSeenIds.includes(o.id));
     html += `<div class="pgestor-card" onclick="openAdminPedidosGestor('${g.id}')">
       ${hayNuevo?'<span class="pgestor-new" title="Pedido(s) nuevo(s)"></span>':''}
-      ${g.fotoUrl?`<img class="pgestor-avatar" src="${g.fotoUrl}" loading="lazy">`:`<div class="pgestor-avatar">${(g.nombre||'?').charAt(0)}</div>`}
+      ${g.fotoUrl?`<img class="pgestor-avatar" src="${imgOpt(g.fotoUrl,120)}" loading="lazy">`:`<div class="pgestor-avatar">${(g.nombre||'?').charAt(0)}</div>`}
       <div>
         <b>${escapeHtml(g.nombre)}</b>
         <div class="pgestor-count">${conteos[g.id]} pedido${conteos[g.id]===1?'':'s'} · último ${relTime(ultimoPedidoSecs[g.id])}</div>
@@ -7155,7 +7257,7 @@ function openOrderDetailModal(id){
   // La foto del carnet, al final de todo el detalle
   if(o.cliente?.carnetUrl){
     html += `<div class="od-carnet-block"><div class="od-section"><span class="od-sec-ic">🪪</span>Foto del carnet</div>
-      <img class="od-carnet-img" src="${o.cliente.carnetUrl}" onclick="openImageLightbox('${o.cliente.carnetUrl}', false)" alt="Carnet de identidad"></div>`;
+      <img class="od-carnet-img" src="${imgOpt(o.cliente.carnetUrl,900)}" onclick="openImageLightbox('${o.cliente.carnetUrl}', false)" alt="Carnet de identidad"></div>`;
   } else if(!esRecogida && o.cliente?.carnetExento){
     html += `<div class="od-carnet-block"><div class="od-section"><span class="od-sec-ic">🪪</span>Foto del carnet</div>
       <div class="od-card">${fieldRow('Carnet', 'No se pidió — el gestor marcó producto(s) de menos de $200 USD')}</div></div>`;
@@ -7357,7 +7459,7 @@ function renderAdminGestores(){
     }
     return `${groupHeaderHtml}
     <div class="hist-item" style="display:flex;gap:12px;align-items:center;">
-      ${g.fotoUrl?`<img src="${g.fotoUrl}" style="width:44px;height:44px;border-radius:50%;object-fit:cover;" loading="lazy">`:`<div style="width:44px;height:44px;border-radius:50%;background:var(--green);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;">${(g.nombre||'?').charAt(0)}</div>`}
+      ${g.fotoUrl?`<img src="${imgOpt(g.fotoUrl,120)}" style="width:44px;height:44px;border-radius:50%;object-fit:cover;" loading="lazy">`:`<div style="width:44px;height:44px;border-radius:50%;background:var(--green);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;">${(g.nombre||'?').charAt(0)}</div>`}
       <div style="flex:1;">
         <div class="hist-top"><b>${escapeHtml(g.nombre)}</b> ${versionBadge} ${inactividadBadge}</div>
         <div class="hist-meta">@${escapeHtml(g.username)} ${g.telefono? ' · '+escapeHtml(g.telefono):''}</div>
@@ -7754,7 +7856,7 @@ function novCardHtml(n){
   const isUnread = !state.novReadIds.includes(n.id);
   return `<div class="nov-item nov-stripe-${family}" onclick="onNovedadTap('${n.id}')">
     ${novBgIconHtml(n)}
-    ${prod && prod.imagenUrl ? `<img class="nov-thumb-sm" src="${prod.imagenUrl}" alt="" loading="lazy">` : ''}
+    ${prod && prod.imagenUrl ? `<img class="nov-thumb-sm" src="${imgOpt(prod.imagenUrl,120)}" alt="" loading="lazy">` : ''}
     <div class="nov-row-top">
       ${isUnread ? '<span class="nov-unread-dot" title="No leída"></span>' : ''}
       <div class="nov-item-title">${renderNovHeadlineHtml(n)}</div>
@@ -7874,7 +7976,7 @@ function renderAdminSemana(){
       (diasRestantes===0 ? 'Se quita hoy mismo' : `Se quita en ${diasRestantes} día${diasRestantes===1?'':'s'}`);
     return `<div class="prod-card">
       <div class="prod-thumb-box">
-        ${p.imagenUrl ? `<img class="prod-thumb" src="${p.imagenUrl}" loading="lazy">` : `<div class="prod-thumb empty">${ICONS.box}</div>`}
+        ${p.imagenUrl ? `<img class="prod-thumb" src="${imgOpt(p.imagenUrl,300)}" loading="lazy" decoding="async">` : `<div class="prod-thumb empty">${ICONS.box}</div>`}
       </div>
       <div class="prod-info">
         <b>${escapeHtml(p.nombre)}</b>
@@ -8081,7 +8183,7 @@ Object.assign(window, {
   switchNovTab,
   goAdminCatalogCats, goAdminCatalogCat, goAdminCatalogSub, installPWA, dismissPWA, showIosInstallGuide, closeIosInstallGuide, onAdminProdSearch, onAdminPedidosSearch, onAdminGestoresSearch,
   openAdminPedidosGestor, goAdminPedidosGestores, deletePedido,
-  setCatalogView, onGestorSearch, goCatalogCats, goCatalogCat, goCatalogSub, onCatalogSortChange, toggleFaq,
+  setCatalogView, showMoreProds, onGestorSearch, goCatalogCats, goCatalogCat, goCatalogSub, onCatalogSortChange, toggleFaq,
   unlockCelebrationSound, closeCelebration, goToComisionFromCelebration,
   acceptCelebrationSoundPrompt, declineCelebrationSoundPrompt,
   acceptPushPrompt, declinePushPrompt,
