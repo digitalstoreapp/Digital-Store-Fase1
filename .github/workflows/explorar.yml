@@ -32,10 +32,10 @@ jobs:
                 const texto = await r.text();
                 const archivo = 'datos-' + (++n) + '.json';
                 fs.writeFileSync('resultado/' + archivo, texto);
-                lista.push(archivo + '  ' + r.url().split('?')[0]);
+                lista.push(archivo + '  ' + r.url());
               } catch (e) {}
             });
-            await page.goto('https://videojuegoshabana.com', { waitUntil: 'load', timeout: 90000 });
+            await page.goto('https://videojuegoshabana.com/shop', { waitUntil: 'load', timeout: 90000 });
             await page.waitForTimeout(8000);
             for (let i = 0; i < 15; i++) {
               await page.mouse.wheel(0, 2000);
