@@ -1,0 +1,99 @@
+name: Comparar tienda (prueba)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  comparar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Comparar sin modificar nada
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          cat > comparar.js <<'EOF'
+          const fs = require('fs');
+
+          async function leer(url, headers = {}) {
+            for (let intento = 1; ; intento++) {
+              try {
+                const r = await fetch(url, { headers, signal: AbortSignal.timeout(60000) });
+                if (!r.ok) throw new Error('Respuesta ' + r.status);
+                return await r.json();
+              } catch (e) {
+                if (intento === 3) throw e;
+                await new Promise(ok => setTimeout(ok, 5000));
+              }
+            }
+          }
+
+          const limpio = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+          function parecido(a, b) {
+            const x = new Set(a.split(' ')), y = new Set(b.split(' '));
+            const comunes = [...x].filter(p => y.has(p)).length;
+            return comunes / (x.size + y.size - comunes);
+          }
+
+          (async () => {
+            const tienda = new Map();
+            let url = 'https://videojuegoshabana.com/api/listar_item_activo/?min=0&max=9999';
+            let total = 0, paginas = 0;
+            while (url && paginas < 200) {
+              const d = await leer(url);
+              total = d.count;
+              for (const p of d.results) tienda.set(p.id, p.nombre);
+              url = d.next && d.next.replace('http://', 'https://');
+              paginas++;
+            }
+            if (!total || tienda.size < total * 0.98)
+              throw new Error('Catálogo incompleto: ' + tienda.size + ' de ' + total);
+
+            const base = process.env.SUPABASE_URL.replace(/\/+$/, '');
+            const clave = process.env.SUPABASE_KEY;
+            const headers = { apikey: clave };
+            if (clave.startsWith('eyJ')) headers.Authorization = 'Bearer ' + clave;
+            const mios = [];
+            for (let desde = 0; ; ) {
+              const lote = await leer(base + '/rest/v1/productos?select=id,nombre,disponible&order=id&limit=1000&offset=' + desde, headers);
+              if (!lote.length) break;
+              mios.push(...lote);
+              desde += lote.length;
+            }
+            if (!mios.length) throw new Error('Supabase no devolvió productos (revisa la clave o las políticas RLS)');
+
+            const nombres = [...tienda.values()].map(n => ({ original: n, clave: limpio(n) }));
+            const claves = new Set(nombres.map(n => n.clave));
+            const activos = mios.filter(p => p.disponible);
+            const faltan = activos.filter(p => !claves.has(limpio(p.nombre))).map(p => {
+              let mejor = '', puntos = 0;
+              for (const n of nombres) {
+                const s = parecido(limpio(p.nombre), n.clave);
+                if (s > puntos) { puntos = s; mejor = n.original; }
+              }
+              return [p.nombre, mejor, Math.round(puntos * 100) + '%', p.id];
+            });
+
+            const celda = v => '"' + String(v).replace(/"/g, '""') + '"';
+            const csv = [['Mi producto', 'El más parecido en la tienda', 'Parecido', 'id'], ...faltan]
+              .map(f => f.map(celda).join(';')).join('\n');
+            fs.writeFileSync('faltan.csv', '\ufeff' + csv);
+
+            const resumen = [
+              '## Resultado de la prueba (no se cambió nada)',
+              '- Productos en la tienda: ' + tienda.size,
+              '- Mis productos: ' + mios.length + ' (disponibles: ' + activos.length + ')',
+              '- Disponibles míos que NO aparecen en la tienda: ' + faltan.length
+            ].join('\n');
+            console.log(resumen);
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY || 'resumen.md', resumen + '\n');
+          })().catch(e => { console.error(e.message); process.exit(1); });
+          EOF
+          node comparar.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: comparacion
+          path: faltan.csv
