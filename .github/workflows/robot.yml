@@ -60,25 +60,26 @@ jobs:
           // ¿Mismo producto? Primero modelo, color, versión y público; después precio y palabras.
           const COLORES = ['negr','blanc','roj','azul','verde','rosa','gris','amarill','morad','purpur','lila','dorad','platead','marron','black','white','pink','blue','red','green'];
           const VERSIONES = ['pro','max','plus','mini','ultra','lite','hombre','mujer'];
-          function mismo(p, t) {
+          function comparar(p, t) {
             const a = [...palabras(p.nombre)];
             let b = [...palabras(t.nombre)];
             const cortado = /(…|\.\.\.)\s*$/.test(t.nombre);
             if (cortado) b = b.slice(0, -1); // la última palabra puede venir incompleta
             const soloA = a.filter(x => !b.includes(x)), soloB = b.filter(x => !a.includes(x));
             const num = x => /\d/.test(x);
-            if (soloA.some(num) && soloB.some(num)) return false;
+            if (soloA.some(num) && soloB.some(num)) return 'distinto';
             const igualColor = { black: 'negr', white: 'blanc', pink: 'rosa', blue: 'azul', red: 'roj', green: 'verde' };
             const color = l => l.map(x => igualColor[x] || COLORES.find(c => x.startsWith(c))).filter(Boolean);
             const ca = color(a), cb = color(b);
-            if (ca.length && cb.length && !ca.some(c => cb.includes(c))) return false;
-            if (VERSIONES.some(v => soloB.includes(v) || (!cortado && soloA.includes(v)))) return false;
+            if (ca.length && cb.length && !ca.some(c => cb.includes(c))) return 'distinto';
+            if (VERSIONES.some(v => soloB.includes(v) || (!cortado && soloA.includes(v)))) return 'distinto';
             const comunes = a.length - soloA.length;
-            if (comunes < 2) return false;
-            if (!soloA.length || (cortado && !soloB.length && comunes >= 4)) return true;
+            if (comunes < 2) return 'distinto';
+            if (!soloA.length || (cortado && !soloB.length && comunes >= 4)) return 'mismo';
             const mio = Number(p.precioBase);
             const precio = [t.precio, t.precio_post_descuento].some(x => Math.abs(Number(x) - mio) <= mio * 0.25);
-            return precio && comunes >= soloA.length + soloB.length;
+            const mayoria = comunes >= soloA.length + soloB.length;
+            return !mayoria ? 'distinto' : precio ? 'mismo' : 'duda';
           }
           const real = process.env.MODO === 'real';
 
@@ -164,7 +165,7 @@ jobs:
               precios: [Number(p.precio), Number(p.precio_post_descuento)], cortado: /(…|\.\.\.)\s*$/.test(p.nombre)
             }));
             const usados = new Set(mios.filter(p => p.tiendaId != null).map(p => Number(p.tiendaId)));
-            const candidatos = [], noEstan = [], iguales = [];
+            const candidatos = [], noEstan = [], iguales = [], enDuda = [];
             for (const p of mios) {
               if (p.tiendaId != null || !p.disponible || p.calidad === 'agotado' || esLocal2(p)) continue;
               const n = limpio(p.nombre), w = palabras(p.nombre), d = palabras(p.descripcion);
@@ -181,8 +182,11 @@ jobs:
               else if (m.nombre < 0.4 && m.desc < 0.5) noEstan.push(p);
               else {
                 // Dudoso: se busca en toda la tienda uno que de verdad sea el mismo
-                const igual = [m, ...lista.map(t => ({ t }))].map(x => tienda.get(x.t.id)).find(t => mismo(p, t));
-                if (!igual) noEstan.push(Object.assign(p, { parecidoA: m.t.nombre }));
+                const todos = [m.t, ...lista].map(x => tienda.get(x.id));
+                const igual = todos.find(t => comparar(p, t) === 'mismo');
+                const parecidoSinDiferencia = !igual && todos.find(t => comparar(p, t) === 'duda');
+                if (parecidoSinDiferencia) enDuda.push(p.nombre + '  (parecido en la tienda: ' + parecidoSinDiferencia.nombre + ')');
+                else if (!igual) noEstan.push(Object.assign(p, { parecidoA: m.t.nombre }));
                 else {
                   iguales.push(p.nombre + '  =  ' + igual.nombre);
                   if (!usados.has(Number(igual.id)) && !iguales.ids?.has(Number(igual.id))) {
@@ -215,18 +219,25 @@ jobs:
               }
             }
 
-            const resumen = ['## Robot (' + (real ? 'REAL' : 'prueba: no se cambió nada') + ')', 'Vigilados: ' + vigilados.length,
-              ...Object.entries(hecho).map(([t, l]) => '### ' + t + ': ' + l.length + '\n' + l.slice(0, 80).map(x => '- ' + x).join('\n'))].join('\n');
             // tiendaId -2 = era dudoso. Se listan aparte en cada ejecución hasta que los reactives o borres.
             const porVerificar = noEstan.filter(p => p.parecidoA);
             const sinParecido = noEstan.filter(p => !p.parecidoA);
             const yaAgotados = mios.filter(p => Number(p.tiendaId) === -2 && p.calidad === 'agotado');
-            const completo = '## ⚠️ VERIFICAR A MANO (dudosos)\n'
-              + '### Van a marcarse como agotados: ' + porVerificar.length + '\n' + porVerificar.map(p => '- ' + p.nombre + '  (parecido en la tienda: ' + p.parecidoA + ')').join('\n')
-              + '\n### Ya marcados como agotados: ' + yaAgotados.length + '\n' + yaAgotados.map(p => '- ' + p.nombre).join('\n')
-              + '\n\n' + resumen
-              + '\n### No aparecen en la tienda (sin nada parecido: van a agotados): ' + sinParecido.length + '\n' + sinParecido.map(p => '- ' + p.nombre).join('\n')
-              + '\n### Considerados el mismo (siguen disponibles): ' + iguales.length + '\n' + iguales.map(x => '- ' + x).join('\n');
+            const seccion = (titulo, l) => titulo + ': ' + l.length + '\n' + l.map(x => '- ' + x).join('\n') + '\n';
+            const marcados = new Set(real ? hecho['Agotados'] : []);
+            const nota = n => n + (marcados.has(n) ? '  ✔ marcado ahora' : '');
+            const completo = [
+              '## Robot (' + (real ? 'REAL' : 'prueba: no se cambió nada') + ')',
+              'Vigilados: ' + vigilados.length,
+              seccion('## 🔴 NO ESTÁN EN LA TIENDA (se marcan agotados)', [...nuevasFaltas, ...sinParecido].map(p => nota(p.nombre))),
+              seccion('## 🟡 DUDOSOS QUE VAN A MARCARSE COMO AGOTADOS', porVerificar.map(p => nota(p.nombre) + '  (parecido en la tienda: ' + p.parecidoA + ')')),
+              seccion('## ⚠️ DUDOSOS SIN DECIDIR (no se tocan, verifica a mano)', enDuda),
+              seccion('## Dudosos ya marcados como agotados', yaAgotados.map(p => p.nombre)),
+              seccion('## Vueltos a disponible', hecho['Vueltos a disponible']),
+              seccion('## Borrados', hecho['Borrados']),
+              seccion('## Vinculados', hecho['Vinculados']),
+              seccion('## Considerados el mismo (siguen disponibles)', iguales)
+            ].join('\n');
             console.log(completo);
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY || 'resumen.md', completo + '\n');
           })().catch(e => { console.error(e.message); process.exit(1); });
