@@ -146,12 +146,9 @@ jobs:
                 }
               } else if (p.calidad === 'agotado') {
                 continue; // agotado a mano: no se toca
-              } else if (!p.faltaDesde) {
-                await cambiar(p, { faltaDesde: iso, agotadoDesde: null });
-                hecho['Primera falta'].push(p.nombre);
-              } else if (ahora - Date.parse(p.faltaDesde) >= 45 * 60 * 1000) {
+              } else {
                 await cambiar(p, { calidad: 'agotado', calidadAntes: p.calidad || '', categoria: 'PRODUCTOS AGOTADOS',
-                  subcategoria: '', categoriaOriginal: p.categoria, subcategoriaOriginal: p.subcategoria || '', agotadoDesde: iso });
+                  subcategoria: '', categoriaOriginal: p.categoria, subcategoriaOriginal: p.subcategoria || '', faltaDesde: iso, agotadoDesde: iso });
                 hecho['Agotados'].push(p.nombre);
                 await escribir('POST', 'novedades', { id: randomUUID(), titulo: 'Este producto se agotó por ahora',
                   mensaje: p.nombre, fecha: iso, tipo: 'agotado', productoId: p.id })
@@ -208,10 +205,6 @@ jobs:
             // tiendaId -1 = no está en la tienda; si lo reactivas en la app, el robot no lo vuelve a tocar.
             if (noEstan.length > 300) throw new Error('Demasiados sin pareja (' + noEstan.length + '). Revisa antes de seguir.');
             for (const p of noEstan) {
-              if (!p.faltaDesde) {
-                await cambiar(p, { faltaDesde: iso });
-                hecho['Primera falta'].push(p.nombre);
-              } else if (ahora - Date.parse(p.faltaDesde) >= 45 * 60 * 1000) {
                 await cambiar(p, { calidad: 'agotado', calidadAntes: p.calidad || '', categoria: 'PRODUCTOS AGOTADOS',
                   subcategoria: '', categoriaOriginal: p.categoria, subcategoriaOriginal: p.subcategoria || '',
                   tiendaId: p.parecidoA ? -2 : -1, faltaDesde: null, agotadoDesde: iso });
@@ -219,7 +212,6 @@ jobs:
                 await escribir('POST', 'novedades', { id: randomUUID(), titulo: 'Este producto se agotó por ahora',
                   mensaje: p.nombre, fecha: iso, tipo: 'agotado', productoId: p.id })
                   .catch(e => console.log('No se publicó la novedad: ' + e.message));
-              }
             }
 
             // tiendaId -2 = era dudoso. Se listan aparte en cada ejecución hasta que los reactives o borres.
