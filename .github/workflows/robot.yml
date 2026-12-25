@@ -1,0 +1,170 @@
+name: Robot de agotados
+on:
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: "prueba = no cambia nada / real = aplica cambios"
+        type: choice
+        options: [prueba, real]
+        default: prueba
+  schedule:
+    - cron: '17 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: robot-agotados
+jobs:
+  robot:
+    if: github.event_name == 'workflow_dispatch' || vars.ROBOT_ACTIVO == 'si'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Revisar la tienda
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          MODO: ${{ github.event_name == 'schedule' && 'real' || inputs.modo }}
+        run: |
+          cat > robot.js <<'EOF'
+          const fs = require('fs');
+          const { randomUUID } = require('crypto');
+
+          async function leer(url, headers = {}) {
+            for (let intento = 1; ; intento++) {
+              try {
+                const r = await fetch(url, { headers, signal: AbortSignal.timeout(60000) });
+                if (!r.ok) throw new Error('Respuesta ' + r.status);
+                return await r.json();
+              } catch (e) {
+                if (intento === 3) throw e;
+                await new Promise(ok => setTimeout(ok, 5000));
+              }
+            }
+          }
+
+          const limpio = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+          const vacias = new Set(['de', 'del', 'para', 'con', 'y', 'la', 'el', 'en', 'un', 'una']);
+          const palabras = s => new Set(limpio(s).split(' ').filter(p => p && !vacias.has(p)));
+          function parecido(x, y) {
+            const comunes = [...x].filter(p => y.has(p)).length;
+            return comunes / (x.size + y.size - comunes || 1);
+          }
+          // Modelos y colores distintos nunca se vinculan solos
+          const colores = /^(negr|blanc|roj|azul|verde|rosa|gris|amarill|morad|purpura|plat|dorad|black|white)/;
+          const rasgos = s => [...palabras(s)].filter(p => /\d/.test(p) || colores.test(p)).sort().join(' ');
+
+          const MAX_FALTAS = 60;
+          const real = process.env.MODO === 'real';
+
+          (async () => {
+            const tienda = new Map();
+            let url = 'https://videojuegoshabana.com/api/listar_item_activo/?min=0&max=9999';
+            let total = 0, paginas = 0;
+            while (url && paginas < 200) {
+              const d = await leer(url);
+              total = d.count;
+              for (const p of d.results) tienda.set(Number(p.id), p);
+              url = d.next && d.next.replace('http://', 'https://');
+              paginas++;
+            }
+            if (!total || total < 300 || tienda.size < total * 0.99)
+              throw new Error('Catálogo incompleto (' + tienda.size + ' de ' + total + '). No se cambia nada.');
+
+            if (!process.env.SUPABASE_KEY) throw new Error('Falta el secreto SUPABASE_SECRET_KEY');
+            const base = process.env.SUPABASE_URL.replace(/\/+$/, '') + '/rest/v1/';
+            const clave = process.env.SUPABASE_KEY;
+            const headers = { apikey: clave, 'Content-Type': 'application/json', Prefer: 'return=minimal' };
+            if (clave.startsWith('eyJ')) headers.Authorization = 'Bearer ' + clave;
+            async function escribir(metodo, ruta, cuerpo) {
+              if (!real) return;
+              const r = await fetch(base + ruta, { method: metodo, headers, body: cuerpo && JSON.stringify(cuerpo), signal: AbortSignal.timeout(60000) });
+              if (!r.ok) throw new Error(metodo + ' ' + r.status + ' ' + (await r.text()));
+            }
+            const cambiar = (p, datos) => escribir('PATCH', 'productos?id=eq.' + p.id, datos);
+
+            const mios = [];
+            for (let desde = 0; ; ) {
+              const lote = await leer(base + 'productos?select=id,nombre,descripcion,precioBase,categoria,subcategoria,categoriaOriginal,subcategoriaOriginal,calidad,calidadAntes,disponible,tiendaId,faltaDesde,agotadoDesde&order=id&limit=1000&offset=' + desde, headers);
+              if (!lote.length) break;
+              mios.push(...lote);
+              desde += lote.length;
+            }
+            if (!mios.length) throw new Error('Supabase no devolvió productos');
+
+            const esLocal2 = p => limpio(p.categoria + ' ' + p.categoriaOriginal).includes('2ndo local');
+            const vigilados = mios.filter(p => p.tiendaId != null && !esLocal2(p));
+            const nuevasFaltas = vigilados.filter(p => p.calidad !== 'agotado' && !tienda.has(Number(p.tiendaId)));
+            if (nuevasFaltas.length > MAX_FALTAS)
+              throw new Error('Faltan ' + nuevasFaltas.length + ' productos a la vez. Por seguridad no se cambia nada.');
+
+            const hecho = { 'Primera falta': [], 'Agotados': [], 'Vueltos a disponible': [], 'Borrados': [], 'Vinculados': [] };
+            const ahora = Date.now(), iso = new Date(ahora).toISOString();
+
+            for (const p of vigilados) {
+              const esta = tienda.has(Number(p.tiendaId));
+              const delRobot = p.calidad === 'agotado' && p.faltaDesde && p.agotadoDesde;
+              if (esta) {
+                if (delRobot) {
+                  await cambiar(p, { calidad: p.calidadAntes || '', categoria: p.categoriaOriginal || p.categoria,
+                    subcategoria: p.subcategoriaOriginal || '', categoriaOriginal: null, subcategoriaOriginal: null,
+                    calidadAntes: null, faltaDesde: null, agotadoDesde: null });
+                  hecho['Vueltos a disponible'].push(p.nombre);
+                } else if (p.faltaDesde || p.agotadoDesde) {
+                  await cambiar(p, { faltaDesde: null, agotadoDesde: null });
+                }
+              } else if (delRobot) {
+                if (ahora - Date.parse(p.agotadoDesde) >= 24 * 3600 * 1000) {
+                  await escribir('DELETE', 'productos?id=eq.' + p.id);
+                  hecho['Borrados'].push(p.nombre);
+                }
+              } else if (p.calidad === 'agotado') {
+                continue; // agotado a mano: no se toca
+              } else if (!p.faltaDesde) {
+                await cambiar(p, { faltaDesde: iso, agotadoDesde: null });
+                hecho['Primera falta'].push(p.nombre);
+              } else if (ahora - Date.parse(p.faltaDesde) >= 45 * 60 * 1000) {
+                await cambiar(p, { calidad: 'agotado', calidadAntes: p.calidad || '', categoria: 'PRODUCTOS AGOTADOS',
+                  subcategoria: '', categoriaOriginal: p.categoria, subcategoriaOriginal: p.subcategoria || '', agotadoDesde: iso });
+                hecho['Agotados'].push(p.nombre);
+                await escribir('POST', 'novedades', { id: randomUUID(), titulo: 'Este producto se agotó por ahora',
+                  mensaje: p.nombre, fecha: iso, tipo: 'agotado', productoId: p.id })
+                  .catch(e => console.log('No se publicó la novedad: ' + e.message));
+              }
+            }
+
+            // Vincular productos nuevos, solo cuando la coincidencia es segura
+            const lista = [...tienda.values()].map(p => ({
+              id: Number(p.id), n: limpio(p.nombre), nombre: p.nombre, w: palabras(p.nombre), d: palabras(p.descripcion),
+              precios: [Number(p.precio), Number(p.precio_post_descuento)], cortado: /(…|\.\.\.)\s*$/.test(p.nombre)
+            }));
+            const usados = new Set(mios.filter(p => p.tiendaId != null).map(p => Number(p.tiendaId)));
+            const candidatos = [];
+            for (const p of mios) {
+              if (p.tiendaId != null || !p.disponible || p.calidad === 'agotado' || esLocal2(p)) continue;
+              const n = limpio(p.nombre), w = palabras(p.nombre), d = palabras(p.descripcion);
+              const [m, otro] = lista.map(t => {
+                const exacto = n === t.n || (t.cortado && n.startsWith(t.n));
+                const nombre = exacto ? 1 : parecido(w, t.w);
+                const desc = d.size > 8 && t.d.size > 8 ? parecido(d, t.d) : 0;
+                const precio = t.precios.includes(Number(p.precioBase));
+                return { t, exacto, nombre, desc, precio, puntos: nombre * 2 + desc + (precio ? 0.5 : 0) };
+              }).sort((a, b) => b.puntos - a.puntos);
+              if ((!otro || m.puntos - otro.puntos >= 0.25) && rasgos(p.nombre) === rasgos(m.t.nombre) &&
+                  (m.exacto || (m.precio && (m.nombre >= 0.7 || m.desc >= 0.8))))
+                candidatos.push({ p, id: m.t.id });
+            }
+            for (const c of candidatos) {
+              if (usados.has(c.id) || candidatos.filter(x => x.id === c.id).length > 1) continue;
+              await cambiar(c.p, { tiendaId: c.id });
+              hecho['Vinculados'].push(c.p.nombre);
+            }
+
+            const resumen = ['## Robot (' + (real ? 'REAL' : 'prueba: no se cambió nada') + ')', 'Vigilados: ' + vigilados.length,
+              ...Object.entries(hecho).map(([t, l]) => '### ' + t + ': ' + l.length + '\n' + l.slice(0, 80).map(x => '- ' + x).join('\n'))].join('\n');
+            console.log(resumen);
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY || 'resumen.md', resumen + '\n');
+          })().catch(e => { console.error(e.message); process.exit(1); });
+          EOF
+          node robot.js
