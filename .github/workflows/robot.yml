@@ -94,7 +94,7 @@ jobs:
             if (!mios.length) throw new Error('Supabase no devolvió productos');
 
             const esLocal2 = p => limpio(p.categoria + ' ' + p.categoriaOriginal).includes('2ndo local');
-            const vigilados = mios.filter(p => p.tiendaId != null && !esLocal2(p));
+            const vigilados = mios.filter(p => Number(p.tiendaId) > 0 && !esLocal2(p));
             const nuevasFaltas = vigilados.filter(p => p.calidad !== 'agotado' && !tienda.has(Number(p.tiendaId)));
             if (nuevasFaltas.length > MAX_FALTAS)
               throw new Error('Faltan ' + nuevasFaltas.length + ' productos a la vez. Por seguridad no se cambia nada.');
@@ -140,7 +140,7 @@ jobs:
               precios: [Number(p.precio), Number(p.precio_post_descuento)], cortado: /(…|\.\.\.)\s*$/.test(p.nombre)
             }));
             const usados = new Set(mios.filter(p => p.tiendaId != null).map(p => Number(p.tiendaId)));
-            const candidatos = [];
+            const candidatos = [], noEstan = [], dudosos = [];
             for (const p of mios) {
               if (p.tiendaId != null || !p.disponible || p.calidad === 'agotado' || esLocal2(p)) continue;
               const n = limpio(p.nombre), w = palabras(p.nombre), d = palabras(p.descripcion);
@@ -154,17 +154,37 @@ jobs:
               if ((!otro || m.puntos - otro.puntos >= 0.25) && rasgos(p.nombre) === rasgos(m.t.nombre) &&
                   (m.exacto || (m.precio && (m.nombre >= 0.7 || m.desc >= 0.8))))
                 candidatos.push({ p, id: m.t.id });
+              else if (m.nombre < 0.4 && m.desc < 0.5) noEstan.push(p);
+              else dudosos.push(p.nombre + '  →  ¿es «' + m.t.nombre + '»?');
             }
             for (const c of candidatos) {
               if (usados.has(c.id) || candidatos.filter(x => x.id === c.id).length > 1) continue;
-              await cambiar(c.p, { tiendaId: c.id });
+              await cambiar(c.p, { tiendaId: c.id, faltaDesde: null });
               hecho['Vinculados'].push(c.p.nombre);
+            }
+
+            // Sin vincular y sin nada parecido en la tienda: se marcan agotados, pero nunca se borran.
+            // tiendaId -1 = no está en la tienda; si lo reactivas en la app, el robot no lo vuelve a tocar.
+            if (noEstan.length > 200) throw new Error('Demasiados sin pareja (' + noEstan.length + '). Revisa antes de seguir.');
+            for (const p of noEstan) {
+              if (!p.faltaDesde) {
+                await cambiar(p, { faltaDesde: iso });
+                hecho['Primera falta'].push(p.nombre);
+              } else if (ahora - Date.parse(p.faltaDesde) >= 45 * 60 * 1000) {
+                await cambiar(p, { calidad: 'agotado', calidadAntes: p.calidad || '', categoria: 'PRODUCTOS AGOTADOS',
+                  subcategoria: '', categoriaOriginal: p.categoria, subcategoriaOriginal: p.subcategoria || '',
+                  tiendaId: -1, faltaDesde: null, agotadoDesde: iso });
+                hecho['Agotados'].push(p.nombre);
+              }
             }
 
             const resumen = ['## Robot (' + (real ? 'REAL' : 'prueba: no se cambió nada') + ')', 'Vigilados: ' + vigilados.length,
               ...Object.entries(hecho).map(([t, l]) => '### ' + t + ': ' + l.length + '\n' + l.slice(0, 80).map(x => '- ' + x).join('\n'))].join('\n');
-            console.log(resumen);
-            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY || 'resumen.md', resumen + '\n');
+            const completo = resumen
+              + '\n### No aparecen en la tienda (sin vincular, probablemente agotados): ' + noEstan.length + '\n' + noEstan.map(p => '- ' + p.nombre).join('\n')
+              + '\n### Dudosos (revisar): ' + dudosos.length + '\n' + dudosos.map(x => '- ' + x).join('\n');
+            console.log(completo);
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY || 'resumen.md', completo + '\n');
           })().catch(e => { console.error(e.message); process.exit(1); });
           EOF
           node robot.js
