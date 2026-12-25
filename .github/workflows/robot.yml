@@ -216,6 +216,9 @@ jobs:
                   subcategoria: '', categoriaOriginal: p.categoria, subcategoriaOriginal: p.subcategoria || '',
                   tiendaId: p.parecidoA ? -2 : -1, faltaDesde: null, agotadoDesde: iso });
                 hecho['Agotados'].push(p.nombre);
+                await escribir('POST', 'novedades', { id: randomUUID(), titulo: 'Este producto se agotó por ahora',
+                  mensaje: p.nombre, fecha: iso, tipo: 'agotado', productoId: p.id })
+                  .catch(e => console.log('No se publicó la novedad: ' + e.message));
               }
             }
 
