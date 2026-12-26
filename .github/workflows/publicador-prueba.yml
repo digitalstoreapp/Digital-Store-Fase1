@@ -217,6 +217,9 @@ jobs:
               if (ficha(t).includes('detectado como teléfono')) return 'MÓVILES Y ACCESORIOS › Celulares y Tablets';
               if (/^(laptop|macbook|chromebook|notebook)\b/.test(t.n))
                 return c === 'nuevo' ? 'COMPUTACIÓN Y TECNOLOGÍA › Laptops Nuevas' : c.startsWith('grado a') ? 'COMPUTACIÓN Y TECNOLOGÍA › Laptop Grado A' : null;
+              const subs = limpio((t.x.subcategorias_detalle || []).map(s => s.nombre).join(' '));
+              if (/accesorios para laptop/.test(subs)) return 'COMPUTACIÓN Y TECNOLOGÍA › Accesorios para PC y Laptops';
+              if (/^(gafas|chaqueta)\b/.test(t.n)) return 'MODA Y ESTILO › Accesorios en General';
               return undefined;
             };
 
@@ -247,31 +250,30 @@ jobs:
               const corta = u.includes('res.cloudinary.com') ? u.replace('/upload/', '/upload/w_200,c_limit/') : u;
               const r = await fetch(encodeURI(decodeURI(corta)), { signal: AbortSignal.timeout(30000) });
               if (!r.ok) throw new Error('foto ' + r.status);
-              const original = await sharp(Buffer.from(await r.arrayBuffer())).flatten({ background: '#ffffff' })
+              const base = await sharp(Buffer.from(await r.arrayBuffer())).flatten({ background: '#ffffff' })
               .resize(400, 400, { fit: 'inside' }).png().toBuffer();
-            // Tres vistas: entera, sin bordes y el centro (detecta recortes y márgenes)
-            const vistas = [original];
-            try { vistas.push(await sharp(original).trim().png().toBuffer()); } catch {}
-            const m = await sharp(original).metadata();
-            vistas.push(await sharp(original).extract({ left: Math.floor(m.width * 0.1), top: Math.floor(m.height * 0.1),
-              width: Math.ceil(m.width * 0.8), height: Math.ceil(m.height * 0.8) }).png().toBuffer());
+            const vistas = [base];
+            try { vistas.push(await sharp(base).trim({ threshold: 15 }).png().toBuffer()); } catch {}
             return Promise.all(vistas.map(async v => {
-              const gris = await sharp(v).resize(17, 16, { fit: 'fill' }).grayscale().raw().toBuffer();
-              const paso = gris.length / 272;
-              const forma = [];
-              for (let f = 0; f < 16; f++) for (let c = 0; c < 16; c++) forma.push(gris[(f * 17 + c) * paso] > gris[(f * 17 + c + 1) * paso]);
-              const color = await sharp(v).resize(4, 4, { fit: 'fill' }).toColourspace('srgb').raw().toBuffer();
-              return { forma, color };
+              const m = await sharp(v).metadata();
+              const px = await sharp(v).resize(32, 32, { fit: 'fill' }).toColourspace('srgb').removeAlpha().raw().toBuffer();
+              return { px, forma: m.width / m.height };
             }));
           }
           function mismaVista(a, b) {
-            let tono = 0;
-            for (let i = 0; i < a.color.length; i++) tono += Math.abs(a.color[i] - b.color[i]);
-            if (tono > a.color.length * 14) return false;
-            for (let i = 0, d = 0; i < 256; i++) if (a.forma[i] !== b.forma[i] && ++d > 30) return false;
-            return true;
+            if (Math.abs(a.forma / b.forma - 1) > 0.08) return false;
+            let suma = 0, n = 0, fuertes = 0;
+            for (let i = 0; i < 3072; i += 3) {
+              const x = a.px, y = b.px;
+              // el fondo blanco de ambas no cuenta
+              if (Math.min(x[i], x[i + 1], x[i + 2], y[i], y[i + 1], y[i + 2]) > 235) continue;
+              const d = (Math.abs(x[i] - y[i]) + Math.abs(x[i + 1] - y[i + 1]) + Math.abs(x[i + 2] - y[i + 2])) / 3;
+              suma += d; n++;
+              if (d > 45) fuertes++;
+            }
+            return n >= 30 && suma / n <= 14 && fuertes / n <= 0.08;
           }
-          const igualFoto = (a, b) => a.some(x => b.some(y => mismaVista(x, y)));
+          const igualFoto = (a, b) => a.some((x, i) => b[i] && mismaVista(x, b[i]));
             async function porTandas(lista, f) {
               for (let i = 0; i < lista.length; i += 10) await Promise.all(lista.slice(i, i + 10).map(f));
             }
@@ -288,7 +290,11 @@ jobs:
               c.t.firmas = [];
               for (const i of (c.t.x.imagenes || []).slice(0, 8))
                 try { c.t.firmas.push(await firma(i.imagen)); } catch { sinComprobar.add(c.t.id); }
-              const m = mias.find(m => c.t.firmas.some(f => igualFoto(f, m.f)));
+              let m;
+              for (const f of c.t.firmas) {
+                const hallados = mias.filter(x => igualFoto(f, x.f));
+                if (hallados.length && new Set(hallados.map(x => x.p)).size < 4) { m = hallados.find(x => x.p === c.p) || hallados[0]; break; }
+              }
               if (m) { c.p = m.p; c.nota = '📷 misma foto'; }
             });
             for (let i = nuevos.length - 1; i >= 0; i--)
@@ -328,7 +334,11 @@ jobs:
                 fotosUsadas.push(...t.firmas);
                 listos.push({ t, cat });
                 vistos.add(llave);
-              } else espera.push(t);
+              } else {
+                t.motivo = !cat ? 'falta categoría' : !(t.x.imagenes || []).length ? 'sin fotos en la tienda' :
+                  !(precio > 0) ? 'sin precio' : sinComprobar.has(t.id) ? 'no se pudo leer una foto' : 'repetido de otro de esta tanda';
+                espera.push(t);
+              }
             }
             const cuantos = Math.min(Math.max(Number(process.env.CUANTAS) || 3, 1), 20);
 
@@ -386,8 +396,8 @@ jobs:
               real ? '## ✅ Publicados: ' + hechos.length + '\n\n' + hechos.map(n => '- ' + texto(n)).join('\n')
                    : '## Estos se publicarían\n\n' + listos.slice(0, cuantos).map(c => ficha(c.t).replace('</summary>', '</summary>\n\n**Se publicará en:** ' + c.cat + (c.t.porFoto ? '  \n📷 Foto distinta de: ' + texto(c.t.porFoto) : ''))).join('\n\n'),
               fallos.length ? '## ❌ Error\n\n' + fallos.map(texto).join('\n') : '',
-                '<details><summary>Para decidir tú: sin categoría clara o sin fotos (' + espera.length + ')</summary>\n\n' +
-                espera.map(t => enlace(t).replace('- ', '- **' + t.id + '** ')).join('\n') + '\n\n</details>',
+                '<details><summary>Para decidir tú: cada uno con su motivo (' + espera.length + ')</summary>\n\n' +
+                espera.map(t => enlace(t).replace('- ', '- **' + t.id + '** ') + ' · ' + t.motivo).join('\n') + '\n\n</details>',
               '<details><summary>Dudosos, quizá ya los tienes (' + dudosos.length + ')</summary>\n\n' +
                 dudosos.map(c => enlace(c.t).replace('- ', '- **' + c.t.id + '** ') + '<br>Tuyo: ' + texto(c.p.nombre) + (c.nota ? ' (' + c.nota + ')' : '')).join('\n') + '\n\n</details>'
             ].join('\n\n');
