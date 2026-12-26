@@ -1,24 +1,36 @@
-name: Robot publicador (prueba)
+name: Robot publicador
 on:
   workflow_dispatch:
     inputs:
+      modo:
+        description: "prueba = no publica / real = publica"
+        type: choice
+        options: [prueba, real]
+        default: prueba
       cuantas:
-        description: "Cuántas fichas mostrar (máximo 100)"
-        default: "20"
+        description: "Cuántos productos (máximo 20)"
+        default: "3"
+  schedule:
+    - cron: '32 * * * *'
 permissions:
   contents: read
+concurrency:
+  group: robot-agotados
 jobs:
   publicador:
+    if: github.event_name == 'workflow_dispatch' || vars.PUBLICADOR_ACTIVO == 'si'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: Preparar fichas (no publica)
+      - name: Publicar productos nuevos
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
-          CUANTAS: ${{ inputs.cuantas }}
+          MODO: ${{ github.event_name == 'schedule' && 'real' || inputs.modo }}
+          CUANTAS: ${{ inputs.cuantas || '3' }}
         run: |
           cat > publicador.js <<'EOF'
+          const { randomUUID } = require('crypto');
           const fs = require('fs');
           const WEB = 'https://videojuegoshabana.com';
 
@@ -193,17 +205,80 @@ jobs:
               ].filter(Boolean).join('  \n') + '\n\n**Descripción:**\n\n' + descripcion.replace(/\n/g, '  \n') + '\n\n</details>';
             };
 
-            const listos = nuevos.map(c => c.t).filter(t => Number(t.x.cantidad) > 0);
-            const cuantas = Math.min(Math.max(Number(process.env.CUANTAS) || 20, 1), 100);
+            const real = process.env.MODO === 'real';
+            const vistos = new Set();
+            const listos = [], espera = [];
+            for (const { t } of nuevos) {
+              if (!(Number(t.x.cantidad) > 0)) continue;
+              const cat = clasificar(t), llave = t.n + '|' + t.precios.join();
+              const precio = t.precios.length ? Math.min(...t.precios) : 0;
+              // Solo se publica lo que está claro: categoría segura, precio, fotos y sin repetir
+              if (cat && !cat.includes('revisar') && precio > 0 && (t.x.imagenes || []).length && !vistos.has(llave)) {
+                listos.push({ t, cat });
+                vistos.add(llave);
+              } else espera.push(t);
+            }
+            const cuantos = Math.min(Math.max(Number(process.env.CUANTAS) || 3, 1), 20);
+
+            async function escribir(tabla, cuerpo) {
+              const r = await fetch(base + tabla, { method: 'POST', body: JSON.stringify(cuerpo),
+                headers: { ...headers, 'Content-Type': 'application/json', Prefer: 'return=minimal' }, signal: AbortSignal.timeout(60000) });
+              if (!r.ok) throw new Error(tabla + ': ' + r.status + ' ' + (await r.text()));
+            }
+            async function subirFoto(origen) {
+              const f = new FormData();
+              f.append('file', encodeURI(decodeURI(origen)));
+              f.append('upload_preset', 'aguatools_unsigned');
+              const r = await fetch('https://api.cloudinary.com/v1_1/jnnq0wbi/image/upload', { method: 'POST', body: f, signal: AbortSignal.timeout(90000) });
+              if (!r.ok) throw new Error('foto ' + r.status + ' ' + (await r.text()));
+              return (await r.json()).secure_url;
+            }
+
+            const hechos = [], fallos = [];
+            if (real) for (const { t, cat } of listos.slice(0, cuantos)) {
+              try {
+                const x = t.x, lista = Number(x.precio), rebaja = Number(x.precio_post_descuento);
+                const precio = rebaja > 0 && rebaja < lista ? rebaja : lista;
+                const imagenes = [];
+                for (const i of x.imagenes.slice(0, 8)) imagenes.push(await subirFoto(i.imagen));
+                const calidad = limpio(x.condicion_detalle?.nombre);
+                const [categoria, sub] = cat.split(' › ');
+                const texto_ficha = ficha(t);
+                const garantia = texto_ficha.match(/\*\*Garantía:\*\* (\d+)/)[1] + ' días';
+                const descripcion = texto_ficha.split('**Descripción:**\n\n')[1].replace('\n\n</details>', '').replace(/  \n/g, '\n').trim();
+                const id = randomUUID(), ahora = new Date().toISOString();
+                await escribir('productos', {
+                  id, nombre: String(x.nombre).trim(), descripcion, categoria,
+                  subcategoria: sub === 'Sin subcategoría' ? '' : sub, local: '1', precioBase: precio,
+                  precioAntes: lista > precio ? lista : null, comisionTipo: 'fija',
+                  comisionValor: precio > 200 ? Math.round(Number(x.comision || 0) / 2) : 0,
+                  disponible: true, stock: Number(x.cantidad), imagenUrl: imagenes[0], imagenes, garantia,
+                  domicilio: precio > 200, nuevoSemana: true, nuevoSemanaDesde: ahora,
+                  calidad: calidad === 'nuevo' ? 'nuevo' : calidad === 'grado a plus' ? 'gradoAPlus' : calidad === 'grado a' ? 'gradoA' : '',
+                  activo: true, fechaCreacion: ahora, tiendaId: t.id
+                });
+                hechos.push(x.nombre + ' → ' + cat);
+                await escribir('novedades', { id: randomUUID(), titulo: 'Nuevo producto agregado al catálogo',
+                  mensaje: String(x.nombre).trim(), fecha: ahora, tipo: 'nuevo', productoId: id });
+              } catch (e) {
+                fallos.push(t.x.nombre + ': ' + e.message.slice(0, 200));
+                break; // ante el primer error se detiene
+              }
+            }
+
+            const enlace = t => '- [' + texto(t.x.nombre) + '](' + WEB + '/product/' + t.id + ')';
             const informe = [
-              '# Publicador (PRUEBA: no se publicó nada)',
-              'Nuevos seguros con existencias: ' + listos.length + ' · Dudosos (no se publican): ' + dudosos.length +
-                ' · Sin categoría clara: ' + listos.filter(t => !clasificar(t)).length,
-              'Fichas mostradas (toca cada una para abrirla): ' + Math.min(cuantas, listos.length),
-              ...listos.slice(0, cuantas).map(ficha)
+              '# Publicador (' + (real ? 'REAL' : 'prueba: no se publicó nada') + ')',
+              'Listos para publicar: ' + listos.length + ' · Para decidir tú: ' + (espera.length + dudosos.length),
+              real ? '## ✅ Publicados: ' + hechos.length + '\n\n' + hechos.map(n => '- ' + texto(n)).join('\n')
+                   : '## Estos se publicarían\n\n' + listos.slice(0, cuantos).map(c => ficha(c.t)).join('\n\n'),
+              fallos.length ? '## ❌ Error\n\n' + fallos.map(texto).join('\n') : '',
+              '<details><summary>Para decidir tú: sin categoría clara o sin fotos (' + espera.length + ')</summary>\n\n' + espera.map(enlace).join('\n') + '\n\n</details>',
+              '<details><summary>Dudosos, quizá ya los tienes (' + dudosos.length + ')</summary>\n\n' + dudosos.map(c => enlace(c.t)).join('\n') + '\n\n</details>'
             ].join('\n\n');
             console.log(informe);
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY || 'resumen.md', informe + '\n');
+            if (fallos.length) process.exit(1);
           })().catch(e => { console.error(e.message); process.exit(1); });
           EOF
           node publicador.js
