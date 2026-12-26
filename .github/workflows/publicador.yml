@@ -322,6 +322,11 @@ jobs:
               }
             const elegidos = (process.env.ELEGIDOS || '').split(/\D+/).map(Number).filter(Boolean);
             for (const id of elegidos) { yaDicho.delete(id); if (!nuevoDicho.has(id)) nuevoDicho.set(id, ''); }
+            // Lo que marcaste en la app (pantalla Dudosos)
+            let marcados = [];
+            try { marcados = (await leer(base + 'dudosos?publicar=is.true&select=tiendaId', headers)).map(r => Number(r.tiendaId)); }
+            catch (e) { console.log('No se pudo leer la tabla dudosos: ' + e.message); }
+            for (const id of marcados) { yaDicho.delete(id); if (!nuevoDicho.has(id)) nuevoDicho.set(id, ''); }
             const lugares = new Map(propios.map(lugar).filter(Boolean).map(l => [limpio(l), l]));
 
             // 3) Mismo código de modelo en el nombre = dudoso
@@ -434,7 +439,7 @@ jobs:
             }
             // Si elegiste números, solo van esos
             if (elegidos.length) listos.splice(0, listos.length, ...listos.filter(c => elegidos.includes(c.t.id)));
-            const cuantos = elegidos.length ? 20 : Math.min(Math.max(Number(process.env.CUANTAS) || 3, 1), 20);
+            const cuantos = elegidos.length ? 20 : Math.min(Math.max(Number(process.env.CUANTAS) || 3, marcados.length, 1), 20);
 
             async function escribir(tabla, cuerpo) {
               const r = await fetch(base + tabla, { method: 'POST', body: JSON.stringify(cuerpo),
@@ -476,11 +481,35 @@ jobs:
                 hechos.push(x.nombre + ' → ' + cat + (t.porFoto ? ' (se parece a: ' + t.porFoto + '. Compruébalo)' : ''));
                 await escribir('novedades', { id: randomUUID(), titulo: 'Nuevo producto agregado al catálogo',
                   mensaje: String(x.nombre).trim(), fecha: ahora, tipo: 'nuevo', productoId: id });
+                if (marcados.includes(t.id)) await fetch(base + 'dudosos?tiendaId=eq.' + t.id, { method: 'DELETE', headers }).catch(() => {});
               } catch (e) {
                 fallos.push(t.x.nombre + ': ' + e.message.slice(0, 200));
                 break; // ante el primer error se detiene
               }
             }
+
+            // Guarda los dudosos para verlos en la app. No toca tus marcas.
+            const borrarDudoso = async filtro => {
+              const r = await fetch(base + 'dudosos?' + filtro, { method: 'DELETE', headers, signal: AbortSignal.timeout(60000) });
+              if (!r.ok) throw new Error('dudosos: ' + r.status);
+            };
+            try {
+              const ahora = new Date().toISOString();
+              const filas = dudosos.map(c => {
+                const frena = c.frenan && c.frenan.length ? c.frenan : [c.p.nombre];
+                const mio = vigentes.find(p => p.nombre === frena[0]) || c.p;
+                return { tiendaId: c.t.id, nombre: String(c.t.x.nombre).trim(), foto: c.t.x.imagenes?.[0]?.imagen || '',
+                  miFoto: mio.imagenUrl || '', frena: frena.slice(0, 3).join(' · '), actualizado: ahora };
+              });
+              if (filas.length) {
+                const r = await fetch(base + 'dudosos?on_conflict=tiendaId', { method: 'POST', body: JSON.stringify(filas),
+                  headers: { ...headers, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' }, signal: AbortSignal.timeout(60000) });
+                if (!r.ok) throw new Error('dudosos: ' + r.status + ' ' + (await r.text()));
+              }
+              await borrarDudoso('publicar=is.false&actualizado=lt.' + ahora);
+              const hechosYa = marcados.filter(id => vinculados.has(id));
+              if (hechosYa.length) await borrarDudoso('tiendaId=in.(' + hechosYa.join(',') + ')');
+            } catch (e) { console.log('No se guardó la lista de dudosos: ' + e.message); }
 
             const enlace = t => '- [' + texto(t.x.nombre) + '](' + WEB + '/product/' + t.id + ')';
             const informe = [
