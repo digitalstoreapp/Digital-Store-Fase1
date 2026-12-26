@@ -11,11 +11,11 @@ on:
         description: "Cuántos productos (máximo 20)"
         default: "3"
   schedule:
-    - cron: '32 * * * *'
+    - cron: '5,20,35,50 * * * *'
 permissions:
   contents: read
 concurrency:
-  group: robot-agotados
+  group: robot-publicador
 jobs:
   publicador:
     if: github.event_name == 'workflow_dispatch' || vars.PUBLICADOR_ACTIVO == 'si'
@@ -28,7 +28,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           MODO: ${{ github.event_name == 'schedule' && 'real' || inputs.modo }}
-          CUANTAS: ${{ inputs.cuantas || '20' }}
+          CUANTAS: ${{ github.event_name == 'schedule' && '20' || inputs.cuantas }}
         run: |
           cat > publicador.js <<'EOF'
           const { randomUUID } = require('crypto');
