@@ -1,0 +1,209 @@
+name: Robot publicador (prueba)
+on:
+  workflow_dispatch:
+    inputs:
+      cuantas:
+        description: "Cuántas fichas mostrar (máximo 100)"
+        default: "20"
+permissions:
+  contents: read
+jobs:
+  publicador:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Preparar fichas (no publica)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          CUANTAS: ${{ inputs.cuantas }}
+        run: |
+          cat > publicador.js <<'EOF'
+          const fs = require('fs');
+          const WEB = 'https://videojuegoshabana.com';
+
+          // Este robot SOLO LEE: no hay ninguna orden para publicar, modificar ni borrar.
+          async function leer(url, headers = {}) {
+            for (let intento = 1; ; intento++) {
+              try {
+                const r = await fetch(url, { headers, signal: AbortSignal.timeout(60000) });
+                if (!r.ok) throw new Error('Respuesta ' + r.status);
+                return await r.json();
+              } catch (e) {
+                if (intento === 3) throw e;
+                await new Promise(ok => setTimeout(ok, 5000));
+              }
+            }
+          }
+
+          const limpio = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase().replace(/[^a-z0-9]+/g, ' ')
+            .replace(/\bplay ?station\b/g, 'ps').replace(/\bps (\d)\b/g, 'ps$1')
+            .replace(/\b(\d+) (gb|tb|mah|hz|w)\b/g, '$1$2').trim();
+          const vacias = new Set(['de', 'del', 'para', 'con', 'y', 'la', 'el', 'en', 'un', 'una']);
+          const palabras = s => [...new Set(limpio(s).split(' ').filter(p => p && !vacias.has(p)))];
+          const parecido = (a, b) => {
+            const c = a.filter(x => b.includes(x)).length;
+            return c / (a.length + b.length - c || 1);
+          };
+          const COLORES = [['negro', /^(negr[oa]s?|black)$/], ['blanco', /^(blanc[oa]s?|white)$/], ['rojo', /^(roj[oa]s?|red)$/],
+            ['azul', /^(azul(es)?|blue)$/], ['verde', /^(verdes?|green)$/], ['rosa', /^(rosad?[oa]?s?|pink)$/], ['gris', /^(gris(es)?|gray|grey)$/],
+            ['amarillo', /^(amarill[oa]s?|yellow)$/], ['morado', /^(morad[oa]s?|purpura|purple|lila)$/], ['dorado', /^(dorad[oa]s?|gold)$/],
+            ['plateado', /^(platead[oa]s?|plata|silver)$/], ['marron', /^(marron|brown)$/]];
+          const colores = l => COLORES.filter(([, r]) => l.some(x => r.test(x))).map(([n]) => n);
+          const VERSIONES = ['pro', 'max', 'plus', 'mini', 'ultra', 'lite', 'slim', 'hombre', 'mujer'];
+
+          // Compara un producto mío (p) con uno de la tienda (t): 'igual', 'duda' o 'distinto'
+          function comparar(p, t) {
+            const a = p.w;
+            const b = t.cortado ? t.w.slice(0, -1) : t.w;
+            const soloA = a.filter(x => !b.includes(x)), soloB = b.filter(x => !a.includes(x));
+            const num = x => /\d/.test(x);
+            if (soloA.some(num) && soloB.some(num)) return { tipo: 'distinto' }; // otro modelo
+            const ca = colores(a), cb = colores(b);
+            if (ca.length && cb.length && !ca.some(c => cb.includes(c))) return { tipo: 'distinto' }; // otro color
+            const comunes = a.length - soloA.length;
+            const nombre = parecido(a, b);
+            const desc = p.d.length > 8 && t.d.length > 8 ? parecido(p.d, t.d) : 0;
+            const mio = Number(p.precioBase);
+            const precio = mio > 0 && t.precios.some(x => Math.abs(x - mio) <= mio * 0.15);
+            const otraVersion = VERSIONES.some(v => soloA.includes(v) !== soloB.includes(v));
+            const puntos = nombre * 2 + desc + (precio ? 0.5 : 0);
+            if (!otraVersion && !soloA.some(num) && !soloB.some(num) && ca.join() === cb.join() &&
+                (limpio(p.nombre) === t.n || (precio && comunes >= 2 && nombre >= 0.75)))
+              return { tipo: 'igual', puntos };
+            if (!otraVersion && ((comunes >= 2 && nombre >= 0.4) || (precio && nombre >= 0.25) || desc >= 0.6))
+              return { tipo: 'duda', puntos };
+            return { tipo: 'distinto' };
+          }
+
+          (async () => {
+            const tienda = new Map();
+            let url = WEB + '/api/listar_item_activo/?min=0&max=9999';
+            let total = 0, paginas = 0;
+            while (url && paginas < 200) {
+              const d = await leer(url);
+              total = d.count;
+              for (const p of d.results) tienda.set(Number(p.id), p);
+              url = d.next && d.next.replace('http://', 'https://');
+              paginas++;
+            }
+            if (!total || total < 300 || tienda.size < total * 0.99)
+              throw new Error('Catálogo incompleto (' + tienda.size + ' de ' + total + ').');
+
+            const clave = process.env.SUPABASE_KEY;
+            if (!clave) throw new Error('Falta el secreto SUPABASE_SECRET_KEY');
+            const base = process.env.SUPABASE_URL.replace(/\/+$/, '') + '/rest/v1/';
+            const headers = { apikey: clave };
+            if (clave.startsWith('eyJ')) headers.Authorization = 'Bearer ' + clave;
+            const mios = [];
+            for (let desde = 0; ; ) {
+              const lote = await leer(base + 'productos?select=id,nombre,descripcion,precioBase,categoria,categoriaOriginal,subcategoria,subcategoriaOriginal,calidad,tiendaId&order=id&limit=1000&offset=' + desde, headers);
+              if (!lote.length) break;
+              mios.push(...lote);
+              desde += lote.length;
+            }
+            if (!mios.length) throw new Error('Supabase no devolvió productos');
+
+            const local2 = p => limpio(p.categoria + ' ' + p.categoriaOriginal).includes('2ndo local');
+            const propios = mios.filter(p => !local2(p)).map(p => ({ ...p, w: palabras(p.nombre), d: palabras(p.descripcion) }));
+            const vinculados = new Set(propios.filter(p => Number(p.tiendaId) > 0).map(p => Number(p.tiendaId)));
+
+            const nuevos = [], dudosos = [], yaTengo = [];
+            const recientes = new Set([...tienda.keys()].sort((a, b) => b - a).slice(0, 30));
+            for (const [id, x] of [...tienda].sort((a, b) => b[0] - a[0])) {
+              if (vinculados.has(id)) continue;
+              const t = { id, x, n: limpio(x.nombre), w: palabras(x.nombre), d: palabras(x.descripcion),
+                precios: [Number(x.precio), Number(x.precio_post_descuento)].filter(v => v > 0),
+                cortado: /(…|\.\.\.)\s*$/.test(x.nombre) };
+              const r = propios.map(p => ({ p, ...comparar(p, t) })).filter(c => c.tipo !== 'distinto')
+                .sort((a, b) => (b.tipo === 'igual') - (a.tipo === 'igual') || b.puntos - a.puntos)[0];
+              if (!r) nuevos.push({ t });
+              // Si el mío ya está vinculado a otro número de la tienda, no se oculta: se revisa a mano
+              else if (r.tipo === 'igual' && !(Number(r.p.tiendaId) > 0)) yaTengo.push({ t, p: r.p });
+              else dudosos.push({ t, p: r.p });
+            }
+
+            const texto = s => String(s || '').replace(/[<>|*_`\[\]#]/g, ' ').replace(/[ \t]+/g, ' ').trim();
+
+            // Categoría: se aprende de cómo ya clasificaste tus productos
+            const lugar = p => {
+              const agotado = limpio(p.categoria).includes('agotados');
+              const c = agotado ? p.categoriaOriginal : p.categoria;
+              const s = agotado ? p.subcategoriaOriginal : p.subcategoria;
+              return c && !/agotados|2ndo local/.test(limpio(c)) ? c + ' › ' + (s || 'Sin subcategoría') : null;
+            };
+            const votos = new Map();
+            for (const p of propios) {
+              const x = tienda.get(Number(p.tiendaId)), l = lugar(p);
+              if (!x || !l) continue;
+              for (const s of x.subcategorias_detalle || []) {
+                const v = votos.get(s.id) || votos.set(s.id, {}).get(s.id);
+                v[l] = (v[l] || 0) + 1;
+              }
+            }
+            const clasificar = t => {
+              let mejor = null;
+              for (const s of t.x.subcategorias_detalle || []) {
+                const v = Object.entries(votos.get(s.id) || {}).sort((a, b) => b[1] - a[1]);
+                const total = v.reduce((n, e) => n + e[1], 0);
+                if (total >= 2 && v[0][1] / total >= 0.5 && (!mejor || v[0][1] / total > mejor.f))
+                  mejor = { l: v[0][0], f: v[0][1] / total };
+              }
+              if (mejor) return mejor.l;
+              const cerca = propios.filter(lugar).map(p => ({ l: lugar(p), n: parecido(p.w, t.w) })).sort((a, b) => b.n - a.n)[0];
+              return cerca && cerca.n >= 0.3 ? cerca.l + ' (por nombre, revisar)' : null;
+            };
+
+            const ficha = t => {
+              const x = t.x, n = Number(x.precio), d = Number(x.precio_post_descuento);
+              const rebajado = d > 0 && d < n;
+              const precio = rebajado ? d : n;
+              const caro = precio > 200; // 200 exactos cuentan como "menos"
+              const comision = caro ? Math.round(Number(x.comision || 0) / 2) : 0;
+              const calidad = x.condicion_detalle?.nombre || '';
+              const esLaptop = /^(laptop|macbook|chromebook|notebook)\b/.test(t.n);
+              const garantia = esLaptop && /grado a/i.test(calidad) ? 30 : esLaptop && /nuevo/i.test(calidad) ? 15 : 5;
+              const esTelefono = precio >= 40 && /^(telefono|celular|smartphone|iphone|samsung galaxy [amsz] ?\d|xiaomi \d|redmi (note )?\d|redmi a\d|poco [a-z]\d|motorola|moto [ge]|tecno|infinix|honor|itel)/.test(t.n) &&
+                !/funda|mica|cargador|cable|protector|audifono|buds|watch|tablet|pad|band/.test(t.n);
+              // Fuera las líneas del proveedor sobre comisión o garantía
+              let descripcion = String(x.descripcion || '').split(/\r?\n/).filter(l => !/comisi|garant/i.test(limpio(l))).map(texto).join('\n').trim();
+              if (esTelefono) descripcion += '\n\n⚠️ No se le puede subir el precio a los teléfonos comisión fija';
+              const fotos = (x.imagenes || []).map(i => i.imagen).filter(Boolean);
+              const cat = clasificar(t);
+              const avisos = [
+                !cat && 'DECIDE TÚ la categoría', !fotos.length && 'sin fotos',
+                esTelefono && 'detectado como teléfono', esLaptop && !/grado a|nuevo/i.test(calidad) && 'laptop con calidad rara'
+              ].filter(Boolean);
+              return '<details><summary>' + texto(x.nombre) + ' · ' + precio + ' USD' + (cat ? '' : ' ⚠️') + '</summary>\n\n' + [
+                '**Nombre:** ' + texto(x.nombre),
+                '**Categoría:** ' + (cat || '⚠️ sin decidir'),
+                '**Local:** 1er Local',
+                '**Precio base:** ' + precio + (rebajado ? ' · **Antes:** ' + n : ''),
+                '**Comisión fija:** ' + comision,
+                '**Domicilio incluido:** ' + (caro ? 'Sí' : 'No'),
+                '**Garantía:** ' + garantia + ' días',
+                '**Calidad:** ' + (calidad || 'Sin marcar'),
+                '**Stock:** ' + x.cantidad,
+                '**Fotos:** ' + fotos.length + (fotos[0] ? ' · [ver la primera](' + encodeURI(fotos[0]) + ')' : ''),
+                '**Nuevos de la semana:** Sí',
+                '**Activo:** Sí (visible de inmediato)',
+                avisos.length ? '**Avisos:** ' + avisos.join(', ') : '',
+                '[Abrir en la tienda](' + WEB + '/product/' + t.id + ')'
+              ].filter(Boolean).join('  \n') + '\n\n**Descripción:**\n\n' + descripcion.replace(/\n/g, '  \n') + '\n\n</details>';
+            };
+
+            const listos = nuevos.map(c => c.t).filter(t => Number(t.x.cantidad) > 0);
+            const cuantas = Math.min(Math.max(Number(process.env.CUANTAS) || 20, 1), 100);
+            const informe = [
+              '# Publicador (PRUEBA: no se publicó nada)',
+              'Nuevos seguros con existencias: ' + listos.length + ' · Dudosos (no se publican): ' + dudosos.length +
+                ' · Sin categoría clara: ' + listos.filter(t => !clasificar(t)).length,
+              'Fichas mostradas (toca cada una para abrirla): ' + Math.min(cuantas, listos.length),
+              ...listos.slice(0, cuantas).map(ficha)
+            ].join('\n\n');
+            console.log(informe);
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY || 'resumen.md', informe + '\n');
+          })().catch(e => { console.error(e.message); process.exit(1); });
+          EOF
+          node publicador.js
