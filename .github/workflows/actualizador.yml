@@ -1,0 +1,164 @@
+name: Robot actualizador
+on:
+  workflow_dispatch:
+    inputs:
+      modo:
+        description: "prueba = no cambia nada / primera_vez = actualiza sin avisos / real = actualiza y avisa"
+        type: choice
+        options: [prueba, primera_vez, real]
+        default: prueba
+  schedule:
+    - cron: '47 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: robot-agotados
+jobs:
+  actualizador:
+    if: github.event_name == 'workflow_dispatch' || vars.ACTUALIZADOR_ACTIVO == 'si'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Actualizar productos vinculados
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          MODO: ${{ github.event_name == 'schedule' && 'real' || inputs.modo }}
+        run: |
+          cat > actualizador.js <<'EOF'
+          const fs = require('fs');
+          const { randomUUID } = require('crypto');
+          const MODO = process.env.MODO || 'prueba'; // prueba | primera_vez | real
+          const MAX_AVISOS = 60;
+
+          async function leer(url, headers = {}) {
+            for (let intento = 1; ; intento++) {
+              try {
+                const r = await fetch(url, { headers, signal: AbortSignal.timeout(60000) });
+                if (!r.ok) throw new Error('Respuesta ' + r.status);
+                return await r.json();
+              } catch (e) {
+                if (intento === 3) throw e;
+                await new Promise(ok => setTimeout(ok, 5000));
+              }
+            }
+          }
+          const limpio = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+
+          (async () => {
+            const tienda = new Map();
+            let url = 'https://videojuegoshabana.com/api/listar_item_activo/?min=0&max=9999';
+            let total = 0, paginas = 0;
+            while (url && paginas < 200) {
+              const d = await leer(url);
+              total = d.count;
+              for (const p of d.results) tienda.set(Number(p.id), p);
+              url = d.next && d.next.replace('http://', 'https://');
+              paginas++;
+            }
+            if (!total || total < 300 || tienda.size < total * 0.99)
+              throw new Error('Catálogo incompleto. No se cambia nada.');
+
+            const clave = process.env.SUPABASE_KEY;
+            if (!clave) throw new Error('Falta el secreto SUPABASE_SECRET_KEY');
+            const base = process.env.SUPABASE_URL.replace(/\/+$/, '') + '/rest/v1/';
+            const headers = { apikey: clave, 'Content-Type': 'application/json', Prefer: 'return=minimal' };
+            if (clave.startsWith('eyJ')) headers.Authorization = 'Bearer ' + clave;
+            async function todo(ruta) {
+              const filas = [];
+              for (let desde = 0; ; ) {
+                const lote = await leer(base + ruta + '&limit=1000&offset=' + desde, headers);
+                if (!lote.length) return filas;
+                filas.push(...lote);
+                desde += lote.length;
+              }
+            }
+            const mios = await todo('productos?select=id,nombre,precioBase,precioAntes,comisionValor,stock,categoria,categoriaOriginal,local,calidad,disponible,activo,tiendaId&order=id');
+            if (!mios.length) throw new Error('Supabase no devolvió productos');
+            // Último aviso de agotado/disponible de cada producto
+            const ultimo = new Map();
+            for (const n of await todo('novedades?select=id,productoId,tipo,fecha&tipo=in.(agotado,disponible)&order=fecha.asc,id'))
+              ultimo.set(n.productoId, n);
+
+            const cambios = [], revisar = [];
+            for (const p of mios) {
+              const x = tienda.get(Number(p.tiendaId));
+              if (!(Number(p.tiendaId) > 0) || !x || String(p.local) === '2' || p.calidad === 'agotado' ||
+                  limpio(p.categoria + ' ' + p.categoriaOriginal).includes('2ndo local')) continue;
+              const datos = {}, avisos = [], notas = [];
+              const aviso = (tipo, titulo, mensaje) => avisos.push({ tipo, titulo, mensaje });
+
+              const lista = Number(x.precio), rebaja = Number(x.precio_post_descuento);
+              const precio = rebaja > 0 && rebaja < lista ? rebaja : lista;
+              const viejo = Number(p.precioBase);
+              if (!(precio > 0)) continue;
+              // Un salto enorme suele ser un producto mal vinculado: no se toca
+              if (viejo > 0 && Math.abs(precio - viejo) / viejo > 0.5) {
+                revisar.push(p.nombre + ': tienes ' + viejo + ', la tienda dice ' + precio + ' (' + x.nombre + ')');
+                continue;
+              }
+              if (precio !== viejo) {
+                datos.precioBase = precio;
+                notas.push('precio ' + viejo + ' → ' + precio);
+                if (precio < viejo) aviso('precio_down', p.nombre, 'El precio bajó a $' + precio + ' — ¡buen momento para ofrecerlo!');
+                else aviso('precio_up', p.nombre, 'El precio subió a $' + precio + '. Revisa el catálogo actualizado.');
+              }
+              const antes = lista > precio ? lista : null;
+              if (antes !== (Number(p.precioAntes) || null)) datos.precioAntes = antes;
+
+              if (x.comision != null) {
+                const comision = precio > 200 ? Math.round(Number(x.comision) / 2) : 0;
+                const tenia = Number(p.comisionValor || 0);
+                if (comision !== tenia) {
+                  Object.assign(datos, { comisionValor: comision, comisionTipo: 'fija' });
+                  notas.push('comisión ' + tenia + ' → ' + comision);
+                  aviso('comision', p.nombre, 'Tu comisión por este producto ' + (comision > tenia ? 'subió' : 'bajó') + ' a $' + comision + '.');
+                }
+              }
+              const stock = Number(x.cantidad);
+              const habia = p.stock === null || p.stock === '' ? null : Number(p.stock);
+              if (x.cantidad != null && stock !== habia) {
+                datos.stock = stock;
+                notas.push('stock ' + (habia ?? 'vacío') + ' → ' + stock);
+                // Si antes estaba vacío se guarda sin avisar
+                if (habia !== null && stock > habia) aviso('stock_up', p.nombre, 'Se repuso stock: ahora hay ' + stock + ' unidades disponibles.');
+                else if (habia !== null && stock > 0 && stock <= 3) aviso('stock_down', p.nombre, 'Quedan pocas unidades: ' + stock + ' disponibles.');
+              }
+              const u = ultimo.get(p.id);
+              if (u && u.tipo === 'agotado' && p.disponible !== false && Date.now() - Date.parse(u.fecha) < 48 * 3600 * 1000) {
+                notas.push('volvió a estar disponible');
+                aviso('disponible', 'Este producto ya está disponible de nuevo', p.nombre);
+              }
+              if (p.activo === false) avisos.length = 0; // los gestores no lo ven
+              if (Object.keys(datos).length || avisos.length) cambios.push({ p, datos, avisos, notas });
+            }
+
+            const cuantos = cambios.reduce((n, c) => n + c.avisos.length, 0);
+            if (MODO === 'real' && cuantos > MAX_AVISOS)
+              throw new Error('Saldrían ' + cuantos + ' avisos a la vez. No se cambia nada: revisa en modo prueba y usa primera_vez.');
+
+            async function escribir(metodo, ruta, cuerpo) {
+              const r = await fetch(base + ruta, { method: metodo, headers, body: JSON.stringify(cuerpo), signal: AbortSignal.timeout(60000) });
+              if (!r.ok) throw new Error(metodo + ' ' + r.status + ' ' + (await r.text()));
+            }
+            if (MODO === 'real' || MODO === 'primera_vez') {
+              for (const c of cambios) {
+                if (Object.keys(c.datos).length) await escribir('PATCH', 'productos?id=eq.' + c.p.id, c.datos);
+                if (MODO === 'real')
+                  for (const a of c.avisos)
+                    await escribir('POST', 'novedades', { id: randomUUID(), ...a, fecha: new Date().toISOString(), productoId: c.p.id });
+              }
+            }
+            const informe = [
+              '# Actualizador (' + MODO + (MODO === 'prueba' ? ': no se cambió nada' : '') + ')',
+              'Productos con cambios: ' + cambios.length + ' · Avisos: ' + cuantos + (MODO === 'primera_vez' ? ' (no publicados)' : ''),
+              '## ⚠️ Revisa estos (no se tocan): ' + revisar.length,
+              revisar.map(t => '- ' + t).join('\n'),
+              '## Cambios',
+              cambios.map(c => '- ' + c.p.nombre + ': ' + c.notas.join(' · ')).join('\n')
+            ].join('\n\n');
+            console.log(informe);
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY || 'resumen.md', informe + '\n');
+          })().catch(e => { console.error(e.message); process.exit(1); });
+          EOF
+          node actualizador.js
