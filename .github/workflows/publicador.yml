@@ -327,6 +327,9 @@ jobs:
             try { marcados = (await leer(base + 'dudosos?publicar=is.true&select=tiendaId', headers)).map(r => Number(r.tiendaId)); }
             catch (e) { console.log('No se pudo leer la tabla dudosos: ' + e.message); }
             for (const id of marcados) { yaDicho.delete(id); if (!nuevoDicho.has(id)) nuevoDicho.set(id, ''); }
+            // Lo que descartaste en la app: no se publica ni se vuelve a listar
+            const descartados = (await leer(base + 'dudosos?descartado=is.true&select=tiendaId', headers)).map(r => Number(r.tiendaId));
+            for (const id of descartados) if (!elegidos.includes(id)) { yaDicho.add(id); nuevoDicho.delete(id); }
             const lugares = new Map(propios.map(lugar).filter(Boolean).map(l => [limpio(l), l]));
 
             // 3) Mismo código de modelo en el nombre = dudoso
@@ -506,7 +509,7 @@ jobs:
                   headers: { ...headers, 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates,return=minimal' }, signal: AbortSignal.timeout(60000) });
                 if (!r.ok) throw new Error('dudosos: ' + r.status + ' ' + (await r.text()));
               }
-              await borrarDudoso('publicar=is.false&actualizado=lt.' + ahora);
+              await borrarDudoso('descartado=is.false&publicar=is.false&actualizado=lt.' + ahora);
               const hechosYa = marcados.filter(id => vinculados.has(id));
               if (hechosYa.length) await borrarDudoso('tiendaId=in.(' + hechosYa.join(',') + ')');
             } catch (e) { console.log('No se guardó la lista de dudosos: ' + e.message); }
