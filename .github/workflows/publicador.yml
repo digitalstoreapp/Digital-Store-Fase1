@@ -116,7 +116,7 @@ jobs:
             if (clave.startsWith('eyJ')) headers.Authorization = 'Bearer ' + clave;
             const mios = [];
             for (let desde = 0; ; ) {
-              const lote = await leer(base + 'productos?select=id,nombre,descripcion,precioBase,categoria,categoriaOriginal,subcategoria,subcategoriaOriginal,calidad,tiendaId,imagenUrl,imagenes&order=id&limit=1000&offset=' + desde, headers);
+              const lote = await leer(base + 'productos?select=id,nombre,descripcion,precioBase,categoria,categoriaOriginal,subcategoria,subcategoriaOriginal,calidad,tiendaId,faltaDesde,agotadoDesde,imagenUrl,imagenes&order=id&limit=1000&offset=' + desde, headers);
               if (!lote.length) break;
               mios.push(...lote);
               desde += lote.length;
@@ -125,8 +125,13 @@ jobs:
 
             const local2 = p => limpio(p.categoria + ' ' + p.categoriaOriginal).includes('2ndo local');
             const propios = mios.filter(p => !local2(p)).map(p => ({ ...p, w: palabras(p.nombre), d: palabras(p.descripcion) }));
-            const vinculados = new Set(propios.filter(p => Number(p.tiendaId) > 0).map(p => Number(p.tiendaId)));
+            // Un agotado puesto a mano no bloquea; los que agotó el robot los recupera él mismo
+            const vinculados = new Set(propios.filter(p => Number(p.tiendaId) > 0 &&
+              ((p.calidad !== 'agotado' && !limpio(p.categoria).includes('agotados')) || (p.faltaDesde && p.agotadoDesde))).map(p => Number(p.tiendaId)));
 
+            // Tus agotados no frenan productos nuevos (manda lo que hay en la tienda)
+            const agotado = p => p.calidad === 'agotado' || limpio(p.categoria).includes('agotados');
+            const vigentes = propios.filter(p => !agotado(p));
             const nuevos = [], dudosos = [], yaTengo = [];
             const recientes = new Set([...tienda.keys()].sort((a, b) => b - a).slice(0, 30));
             for (const [id, x] of [...tienda].sort((a, b) => b[0] - a[0])) {
@@ -134,7 +139,7 @@ jobs:
               const t = { id, x, n: limpio(x.nombre), w: palabras(x.nombre), d: palabras(x.descripcion),
                 precios: [Number(x.precio), Number(x.precio_post_descuento)].filter(v => v > 0),
                 cortado: /(…|\.\.\.)\s*$/.test(x.nombre) };
-              const r = propios.map(p => ({ p, ...comparar(p, t) })).filter(c => c.tipo !== 'distinto')
+              const r = vigentes.map(p => ({ p, ...comparar(p, t) })).filter(c => c.tipo !== 'distinto')
                 .sort((a, b) => (b.tipo === 'igual') - (a.tipo === 'igual') || b.puntos - a.puntos)[0];
               if (!r) nuevos.push({ t });
               // Si el mío ya está vinculado a otro número de la tienda, no se oculta: se revisa a mano
@@ -249,7 +254,7 @@ jobs:
               bicicleta: 'bicicleta', triciclo: 'triciclo', gafas: 'gafas', micro: 'microfonos?|mic', cargador: 'cargador', soporte: 'soporte' };
             const MARCAS = 'samsung|sony|apple|jbl|hp|dell|lenovo|asus|xiaomi|motorola|logitech|puregear|powerlab|sharge|anker|ugreen|speck|bosbos|insignia|aneng|quikcell|bonoma|oakxco';
             const rasgos = nombre => {
-              const n = sinTildes(nombre).replace(/(\d),(\d{3})\b/g, '$1$2');
+              const n = sinTildes(String(nombre).replace(/\S*(…|\.\.\.)\s*$/, '')).replace(/(\d),(\d{3})\b/g, '$1$2');
               const todos = r => [...n.matchAll(r)].map(m => m[1]);
               const palabra = lista => Object.keys(lista).filter(k => new RegExp('\\b(' + lista[k] + ')\\b').test(n));
               let tipo = null, pos = 1e9;
@@ -323,7 +328,7 @@ jobs:
             const codigos = s => limpio(s).split(' ').filter(p => p.length >= 6 && /[a-z]/.test(p) && /\d/.test(p) && !/(gb|tb|mah|hz|mp)$/.test(p));
             for (let i = nuevos.length - 1; i >= 0; i--) {
               const cs = codigos(nuevos[i].t.x.nombre);
-              const p = cs.length && propios.find(m => codigos(m.nombre).some(c => cs.includes(c)));
+              const p = cs.length && vigentes.find(m => codigos(m.nombre).some(c => cs.includes(c)));
               if (p) dudosos.push({ t: nuevos.splice(i, 1)[0].t, p, nota: 'mismo código de modelo' });
             }
 
@@ -362,7 +367,7 @@ jobs:
             }
             const mias = [], leidas = new Set(), rotas = new Set();
             let intentos = 0, malas = 0;
-            await porTandas(propios.flatMap(p => [...new Set([p.imagenUrl, ...(Array.isArray(p.imagenes) ? p.imagenes : [])])]
+            await porTandas(vigentes.flatMap(p => [...new Set([p.imagenUrl, ...(Array.isArray(p.imagenes) ? p.imagenes : [])])]
               .filter(u => typeof u === 'string' && u.startsWith('http')).slice(0, 8).map(u => ({ p, u }))), async ({ p, u }) => {
               intentos++;
               try { mias.push({ p, f: await firma(u) }); leidas.add(p); } catch { malas++; rotas.add(p); }
@@ -387,8 +392,8 @@ jobs:
             for (let i = dudosos.length - 1; i >= 0; i--) {
               const c = dudosos[i];
               if (!c.t.firmas) continue;
-              const parecidos = propios.filter(p => comparar(p, c.t).tipo !== 'distinto' || p === c.p);
-              const porTexto = parecidos.every(p => claro(p.nombre, c.t.x.nombre)) && !propios.some(p => limpio(p.nombre) === c.t.n);
+              const parecidos = vigentes.filter(p => comparar(p, c.t).tipo !== 'distinto' || p === c.p);
+              const porTexto = parecidos.every(p => claro(p.nombre, c.t.x.nombre)) && !vigentes.some(p => limpio(p.nombre) === c.t.n);
               const porFoto = c.nota !== '📷 misma foto' && c.t.firmas.length && !sinComprobar.has(c.t.id) &&
                 leidas.has(c.p) && !rotas.has(c.p) && limpio(c.p.nombre) !== c.t.n;
               c.frenan = parecidos.filter(p => !claro(p.nombre, c.t.x.nombre)).map(p => p.nombre);
