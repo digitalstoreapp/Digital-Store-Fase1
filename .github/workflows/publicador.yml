@@ -10,6 +10,10 @@ on:
       cuantas:
         description: "Cuántos productos (máximo 20)"
         default: "3"
+      elegidos:
+        description: "Números que TÚ eliges publicar (ej: 1946 500). Vacío = normal"
+        required: false
+        default: ""
   schedule:
     - cron: '5,20,35,50 * * * *'
 permissions:
@@ -28,6 +32,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           MODO: ${{ github.event_name == 'schedule' && 'real' || inputs.modo }}
+          ELEGIDOS: ${{ inputs.elegidos }}
           CUANTAS: ${{ github.event_name == 'schedule' && '20' || inputs.cuantas }}
         run: |
           cat > publicador.js <<'EOF'
@@ -257,7 +262,9 @@ jobs:
                 todos(/\b(?:iphone|clip|go|fold|flip|watch|charge) (\d{1,2})\b/g),
                 (n.match(/\b[a-z]+\d+[a-z0-9]*\b/g) || []).filter(c => c.length > 2 || /^[asmz]\d/.test(c)),
                 todos(new RegExp('\\b(' + MARCAS + ')\\b', 'g')), todos(/\b(hdmi|displayport|vga|ethernet|lightning)\b/g),
-                todos(/\b(pro|max|plus|ultra|lite|select|hombre|mujer)\b/g)
+                todos(/\b(pro|max|plus|ultra|lite|select|hombre|mujer)\b/g),
+                todos(/\b(clip|go|charge|flip|fold)(?= ?\d)/g), todos(/\b(polarizadas|deportivas)\b/g), todos(/\bpartybeat (\w+)/g),
+                todos(/\b(iphone ?\d{1,2}|galaxy (?:z ?)?(?:fold|flip|[as]) ?\d{1,2})/g).map(v => v.replace(/ /g, ''))
               ], colores: palabra(COLOR2) };
             };
             const claro = (mio, suyo) => {
@@ -288,6 +295,9 @@ jobs:
               const porNombre = [
                 [/^(anillos?|pulsera|cadena|collar|coleccion de anillos)\b/, 'MODA Y ESTILO › Accesorios en General'],
                 [/^(afeitadora|maquina de afeitar)\b/, 'MODA Y ESTILO › Belleza'],
+                [/^soporte para zapatos|^bolas de navidad/, 'ELECTRODOMÉSTICOS Y HOGAR › Hogar'],
+                [/^bombillo/, 'ELECTRODOMÉSTICOS Y HOGAR › Iluminación y Luces'],
+                [/portacredencial/, 'MODA Y ESTILO › Accesorios en General'],
                 [/mouse jiggler|movimiento mouse/, 'COMPUTACIÓN Y TECNOLOGÍA › Accesorios para PC y Laptops']
               ].find(([r]) => r.test(t.n));
               if (porNombre && lugares.has(limpio(porNombre[1]))) return lugares.get(limpio(porNombre[1]));
@@ -305,6 +315,8 @@ jobs:
                   if (/^nuevo$/i.test(orden)) nuevoDicho.set(id, (cat || '').trim());
                 }
               }
+            const elegidos = (process.env.ELEGIDOS || '').split(/\D+/).map(Number).filter(Boolean);
+            for (const id of elegidos) { yaDicho.delete(id); if (!nuevoDicho.has(id)) nuevoDicho.set(id, ''); }
             const lugares = new Map(propios.map(lugar).filter(Boolean).map(l => [limpio(l), l]));
 
             // 3) Mismo código de modelo en el nombre = dudoso
@@ -415,7 +427,9 @@ jobs:
                 espera.push(t);
               }
             }
-            const cuantos = Math.min(Math.max(Number(process.env.CUANTAS) || 3, 1), 20);
+            // Si elegiste números, solo van esos
+            if (elegidos.length) listos.splice(0, listos.length, ...listos.filter(c => elegidos.includes(c.t.id)));
+            const cuantos = elegidos.length ? 20 : Math.min(Math.max(Number(process.env.CUANTAS) || 3, 1), 20);
 
             async function escribir(tabla, cuerpo) {
               const r = await fetch(base + tabla, { method: 'POST', body: JSON.stringify(cuerpo),
