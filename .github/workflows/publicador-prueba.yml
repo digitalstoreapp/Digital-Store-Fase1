@@ -28,7 +28,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
           MODO: ${{ github.event_name == 'schedule' && 'real' || inputs.modo }}
-          CUANTAS: ${{ inputs.cuantas || '3' }}
+          CUANTAS: ${{ inputs.cuantas || '20' }}
         run: |
           cat > publicador.js <<'EOF'
           const { randomUUID } = require('crypto');
