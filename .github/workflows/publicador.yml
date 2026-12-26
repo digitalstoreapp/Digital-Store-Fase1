@@ -379,6 +379,7 @@ jobs:
               const porTexto = parecidos.every(p => claro(p.nombre, c.t.x.nombre)) && !propios.some(p => limpio(p.nombre) === c.t.n);
               const porFoto = c.nota !== '📷 misma foto' && c.t.firmas.length && !sinComprobar.has(c.t.id) &&
                 leidas.has(c.p) && !rotas.has(c.p) && limpio(c.p.nombre) !== c.t.n;
+              c.frenan = parecidos.filter(p => !claro(p.nombre, c.t.x.nombre)).map(p => p.nombre);
               if (porTexto || porFoto) { c.t.porFoto = c.p.nombre; nuevos.push(dudosos.splice(i, 1)[0]); }
             }
 
@@ -476,7 +477,9 @@ jobs:
                 '<details><summary>Para decidir tú: cada uno con su motivo (' + espera.length + ')</summary>\n\n' +
                 espera.map(t => enlace(t).replace('- ', '- **' + t.id + '** ') + ' · ' + t.motivo).join('\n') + '\n\n</details>',
               '<details><summary>Dudosos, quizá ya los tienes (' + dudosos.length + ')</summary>\n\n' +
-                dudosos.map(c => enlace(c.t).replace('- ', '- **' + c.t.id + '** ') + '<br>Tuyo: ' + texto(c.p.nombre) + (c.nota ? ' (' + c.nota + ')' : '')).join('\n') + '\n\n</details>'
+                dudosos.map(c => enlace(c.t).replace('- ', '- **' + c.t.id + '** ') + (c.frenan && c.frenan.length
+                  ? '<br>Lo frena: ' + c.frenan.slice(0, 3).map(texto).join(' · ') + (c.frenan.length > 3 ? ' (y ' + (c.frenan.length - 3) + ' más)' : '')
+                  : '<br>Tuyo: ' + texto(c.p.nombre)) + (c.nota ? ' (' + c.nota + ')' : '')).join('\n') + '\n\n</details>'
             ].join('\n\n');
             console.log(informe);
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY || 'resumen.md', informe + '\n');
